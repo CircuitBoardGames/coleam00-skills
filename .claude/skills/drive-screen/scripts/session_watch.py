@@ -171,13 +171,43 @@ def assistant_texts(recs: list[dict]) -> list[str]:
     return out
 
 
-def pending_tool_calls(recs: list[dict]) -> list[str]:
-    """Tool calls with no matching tool_result: what the session is waiting on.
+def turn_in_flight(recs: list[dict]) -> bool:
+    """True if the newest user prompt has not been answered by a completed turn.
 
-    This is the signal that tells "finished" apart from "blocked at a prompt".
-    From outside, both look identical: a still screen and a transcript that stopped
-    growing. Confusing them is how an approval keystroke ends up typed into a
-    session that already finished.
+    This is the honest replacement for a wrong assumption. It is tempting to
+    detect a waiting permission prompt as "a tool_use with no tool_result", and
+    that is simply not how Claude Code writes its transcript. Verified against
+    v2.1.266 by watching a live prompt: the user record is written, then the
+    prompt appears on screen with NOTHING written, and only when it is approved
+    do the tool_use and its tool_result get appended together.
+
+    So a waiting permission prompt is invisible here. What this function can say
+    is whether the turn is still open, which combined with a quiet transcript
+    means "either thinking or waiting at a prompt" - and only a screenshot can
+    tell those apart.
+    """
+    last_prompt = -1
+    for i, d in enumerate(recs):
+        if d.get("type") != "user":
+            continue
+        # A tool_result also arrives as a "user" record. Only a real prompt counts.
+        if any(isinstance(c, dict) and c.get("type") == "tool_result"
+               for c in _content(d)):
+            continue
+        last_prompt = i
+    if last_prompt < 0:
+        return False
+    ends = turn_ends(recs)
+    return not ends or ends[-1] < last_prompt
+
+
+def pending_tool_calls(recs: list[dict]) -> list[str]:
+    """Tool calls with no matching tool_result: a tool that is RUNNING.
+
+    Not a permission prompt. See turn_in_flight above for why: the tool_use is
+    only written once the call has been approved, so an unanswered one means the
+    command is executing (or the process died mid-call), never that something is
+    waiting to be allowed.
     """
     issued: dict[str, str] = {}
     answered: set[str] = set()
@@ -273,17 +303,26 @@ def cmd_wait(a) -> int:
             time.sleep(a.poll)
             continue
 
-        pending = pending_tool_calls(recs)
-        if not pending:
-            _print_final(recs, f"quiet {int(idle)}s, nothing unanswered")
+        if not turn_in_flight(recs):
+            _print_final(recs, f"quiet {int(idle)}s, turn closed")
             return 0
 
-        print(f"BLOCKED: quiet for {int(idle)}s with "
-              f"{len(pending)} unanswered tool call(s).")
-        print(f"Waiting on: {', '.join(sorted(set(pending)))}")
+        pending = pending_tool_calls(recs)
+        if pending:
+            print(f"RUNNING: quiet for {int(idle)}s with a tool still executing: "
+                  f"{', '.join(sorted(set(pending)))}")
+            print(f"RECORDS: {len(recs)}")
+            print("Long-running command, or the process died mid-call. Screenshot")
+            print("before deciding which.")
+            return 2
+
+        print(f"BLOCKED: quiet for {int(idle)}s with the turn still open and")
+        print("nothing executing. That is what a permission prompt looks like from")
+        print("here, because Claude Code writes nothing to the transcript while one")
+        print("is waiting.")
         print(f"RECORDS: {len(recs)}")
-        print("A permission prompt is almost certainly on screen. Screenshot it,")
-        print("read which command it is asking about, and answer deliberately.")
+        print("The transcript cannot tell you what it is asking. Screenshot the")
+        print("window, read the command, and answer it deliberately.")
         return 2
 
     print(f"TIMEOUT after {a.timeout}s.")

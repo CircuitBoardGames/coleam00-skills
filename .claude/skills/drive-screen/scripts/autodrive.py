@@ -14,10 +14,20 @@ silence means a prompt is waiting. Silence does not mean that. A finished turn
 and a waiting prompt are identical from outside, so that version answers prompts
 that are not there, and types into a session that has already stopped.
 
-This one reads the transcript instead. A session waiting at a prompt has a
-tool_use with no matching tool_result; a finished one does not. So before every
-approval it knows there IS a prompt, and it knows exactly which command is behind
-it, which is what makes the run auditable rather than a click-through.
+This one reads the transcript to decide whether the turn is still open, which
+is the part the transcript can actually answer.
+
+What it cannot answer, verified live against v2.1.266: a waiting permission
+prompt writes NOTHING. The user record lands, the prompt appears on screen with
+no transcript activity at all, and only when it is approved do the tool_use and
+its tool_result get appended together. So an unanswered tool_use means a command
+is RUNNING, never that one is waiting to be allowed.
+
+That leaves the screen as the only place a pending prompt exists. So on a quiet,
+still-open turn this screenshots the window and stops, and a human or a
+vision-capable agent reads the image and approves. --approve-blind will press
+Enter without that step, and is off by default because it approves a command
+nobody has read.
 
 It also presses Enter rather than typing a digit. Enter accepts the highlighted
 option, which is approve-once. Typing "2" selects the variant that stops asking,
@@ -32,8 +42,8 @@ Exit codes
   0  the turn completed
   1  timed out with the agent still working
   2  approvals are not reaching the session, or the cap was hit
-  3  stopped deliberately for a human: a command matched the refuse list,
-     or --dry-run
+  3  stopped deliberately for a human: a prompt is waiting and needs reading,
+     a command matched the refuse list, or --dry-run
 """
 
 from __future__ import annotations
@@ -96,6 +106,10 @@ def refuses(tool: str, detail: str) -> str | None:
     return None
 
 
+def _target(a) -> list:
+    return ["--id", a.id] if a.id else ["--title", a.title]
+
+
 def screenctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, os.path.join(HERE, "screenctl.py"), *args],
                           capture_output=True, text=True)
@@ -103,7 +117,12 @@ def screenctl(*args: str) -> subprocess.CompletedProcess:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--title", required=True, help="window holding the driven session")
+    ap.add_argument("--title", help="window holding the driven session")
+    # Prefer --id for a driven agent. Claude Code renames its own terminal window
+    # as it works: launched as "DRIVE-TEST" it became "claude", then
+    # "* Claude Code". A title captured at launch stops matching mid-run, and a
+    # generic one collides with whatever else is open.
+    ap.add_argument("--id", help="target the window by handle from `screenctl.py list`")
     ap.add_argument("--repo", required=True, help="repo the driven session runs in")
     ap.add_argument("--session", default=None, help="pin one session uuid (prefix ok)")
     ap.add_argument("--max", type=int, default=25, help="approval cap")
@@ -112,14 +131,22 @@ def main() -> int:
     ap.add_argument("--poll", type=float, default=3.0)
     ap.add_argument("--shot-dir", default=None,
                     help="screenshot before every approval, into this directory")
+    # The transcript cannot say what a prompt is asking, so this approves
+    # commands nobody has read. Off by default for that reason.
+    ap.add_argument("--approve-blind", action="store_true",
+                    help="press Enter on a detected prompt without reading it")
     ap.add_argument("--dry-run", action="store_true",
                     help="report the first prompt and what it would do, approve nothing")
     a = ap.parse_args()
 
+    if not (a.title or a.id):
+        print("NO_TARGET: pass --title or --id")
+        return 3
+
     sw.PIN = a.session
     path = sw.latest(a.repo)
     base_turns = len(sw.turn_ends(sw.records(path)))
-    print(f"Driving {path.name} in {a.title!r} (baseline {base_turns} turns, "
+    print(f"Driving {path.name} in {(a.id or a.title)!r} (baseline {base_turns} turns, "
           f"cap {a.max} approvals)")
     if a.dry_run:
         print("DRY RUN: nothing will be sent.")
@@ -146,50 +173,75 @@ def main() -> int:
             time.sleep(a.poll)
             continue
 
-        if time.time() - last_change < a.idle:
+        idle = time.time() - last_change
+        if idle < a.idle:
             time.sleep(a.poll)
             continue
 
-        pending = sw.pending_tool_details(recs)
-        if not pending:
-            # Quiet with nothing outstanding is a finished turn that never wrote a
-            # completion record. Answering here is exactly the old bug.
-            print(f"TURN_COMPLETE (quiet, nothing outstanding) after {approvals} approval(s)")
+        if not sw.turn_in_flight(recs):
+            print(f"TURN_COMPLETE (quiet, turn closed) after {approvals} approval(s)")
             if texts := sw.assistant_texts(recs):
                 print("\n--- final assistant message ---")
                 print(texts[-1][:2000])
             return 0
 
+        # Turn open and quiet: waiting at a permission prompt, running a slow
+        # command, or thinking. The transcript cannot tell these apart, and the
+        # reason is worth stating because two rounds of testing got it wrong in
+        # opposite directions.
+        #
+        # Records are flushed asynchronously and the flush lags the conversation
+        # (Anthropic's hook docs say the transcript "may lag the in-memory
+        # conversation"). Measured against v2.1.266 with a prompt visibly on
+        # screen: once the transcript held an unanswered tool_use naming the exact
+        # command, and once it held nothing at all and the tool_use only appeared
+        # after approval. Same on-screen state, two different transcript shapes.
+        #
+        # So an unanswered tool_use is a HINT about what is being asked, never
+        # proof of which state we are in. The screen decides.
+        hint = sw.pending_tool_details(recs)
         if approvals >= a.max:
             print(f"CAP: {a.max} approvals reached. Stopping deliberately.")
             return 2
 
-        print(f"\n--- prompt {approvals + 1} (records {len(recs)}) ---")
-        for tool, detail in pending:
-            print(f"    {tool}: {detail[:400] or '(no command recorded)'}")
+        shot = None
+        if a.shot_dir or not a.approve_blind:
+            d = a.shot_dir or os.path.join(HERE, "_prompts")
+            os.makedirs(d, exist_ok=True)
+            shot = os.path.join(d, f"prompt-{approvals + 1:02d}.png")
+            screenctl("shot", *_target(a), "--out", shot)
 
-        for tool, detail in pending:
-            if why := refuses(tool, detail):
-                print(f"\nREFUSING to auto-approve: {why}.")
-                print(f"    {tool}: {detail[:400]}")
-                print("Answer this one yourself. Nothing was sent.")
-                return 3
+        print(f"\n--- quiet {int(idle)}s, turn still open "
+              f"(records {len(recs)}, approvals so far {approvals}) ---")
+        if hint:
+            for tool, detail in hint:
+                print(f"    transcript hint: {tool}: {detail[:300]}")
+                if why := refuses(tool, detail):
+                    print(f"\nREFUSING: {why}. Answer this one yourself.")
+                    print(f"    screenshot: {shot}")
+                    return 3
+        else:
+            print("    transcript says nothing about what is being asked")
 
-        if a.shot_dir:
-            os.makedirs(a.shot_dir, exist_ok=True)
-            shot = os.path.join(a.shot_dir, f"prompt-{approvals + 1:02d}.png")
-            screenctl("shot", "--title", a.title, "--out", shot)
-            print(f"    screenshot: {shot}")
+        if not a.approve_blind:
+            print(f"\nScreenshot: {shot}")
+            print("Read it. This is a permission prompt, a slow command, or thinking,")
+            print("and only the image separates them. If it is a prompt, approve with:")
+            print(f"  python screenctl.py key {' '.join(_target(a))} --keys enter")
+            print("Re-run with --approve-blind only if you accept pressing Enter on")
+            print("something nobody has read.")
+            return 3
 
         if a.dry_run:
             print("\nDRY RUN: would press Enter to approve. Stopping here.")
             return 3
+        print(f"    approving blind (--approve-blind). Screenshot: {shot}")
 
         # Enter, not a digit: it accepts the highlighted option, which is
         # approve-once. screenctl verifies the foreground window by identity and
         # exits non-zero rather than sending, so a stolen focus stops the run
         # instead of typing an approval into whatever is actually in front.
-        r = screenctl("key", "--title", a.title, "--keys", "enter")
+        r = screenctl("key", *_target(a), "--keys", "enter")
         if r.returncode != 0:
             print("\nSEND FAILED, stopping rather than pretending it landed:")
             print("   ", (r.stdout + r.stderr).strip()[:300])

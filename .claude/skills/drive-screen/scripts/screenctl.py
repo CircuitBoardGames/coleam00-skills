@@ -297,13 +297,22 @@ if OS == "Windows":
         i.u.ki = _KEYBDINPUT(0, ord(ch), _UNICODE | (_KEYUP if up else 0), 0, None)
         return i
 
-    def type_text(text: str) -> None:
-        evs = []
+    def type_text(text: str, delay: float = 0.012) -> None:
+        # One character per SendInput call, with a delay between them.
+        #
+        # Batching the whole string into one call is faster and looks correct:
+        # SendInput reports every event accepted and sets no error. The
+        # characters still arrive wrong. Measured on Windows 11 Notepad, sending
+        # 'test+^%~(){}[] 123' as one 36-event batch produced
+        # 'test+^%~(333333333' - the first nine characters correct and the rest
+        # collapsed onto the last one. The events reach the input queue; the
+        # receiving application cannot keep up with them.
+        #
+        # 12ms matches what xdotool defaults to and what Anthropic's own
+        # computer-use reference implementation uses, for the same reason.
         for ch in text:
-            evs += [_char_ev(ch, False), _char_ev(ch, True)]
-        for i in range(0, len(evs), 200):   # chunked: long strings drop otherwise
-            _send(evs[i:i + 200])
-            time.sleep(0.01)
+            _send([_char_ev(ch, False), _char_ev(ch, True)])
+            time.sleep(delay)
 
     def send_chord(keys: str) -> None:
         parts = [k.strip().lower() for k in keys.split("+") if k.strip()]
@@ -648,16 +657,29 @@ else:
 # Shared: resolve, verify, act
 # ==========================================================================
 
-def resolve(title: str) -> Win:
-    """Return the ONE window whose title contains `title`, or refuse.
+def resolve(title: str, wid: str | None = None) -> Win:
+    """Return the ONE window matching, or refuse.
 
     Refusing on ambiguity is the point. Editor titles read
     '<file> - <folder> - <editor>', so 'checkout-service' also matches
     'checkout-service-v2'. Taking the first hit silently drives the wrong window,
     and that only becomes visible after the keystrokes have landed.
+
+    `wid` is the escape hatch for when a title is genuinely unusable: an
+    application that renames its own window to something generic mid-run, or two
+    windows that really do share a name. A handle is exact and cannot drift, but
+    it does not survive the window being closed and reopened, so titles stay the
+    default and this is for when they stop working.
     """
+    if wid:
+        for w in list_windows():
+            if w.id == wid:
+                return w
+        die("NO_SUCH_ID", f"no visible window has id {wid!r}",
+            ["Handles change when a window is closed and reopened.",
+             "Run `screenctl.py list` for the current ones."])
     if not title:
-        die("NO_TITLE", "--title is required for this action")
+        die("NO_TITLE", "--title (or --id) is required for this action")
     hits = [w for w in list_windows() if title.lower() in w.title.lower()]
     if not hits:
         die("NOT_FOUND", f"no visible window title contains {title!r}",
@@ -669,20 +691,20 @@ def resolve(title: str) -> Win:
     return hits[0]
 
 
-def focus(title: str, settle: float = 0.45) -> Win:
+def focus(title: str, settle: float = 0.45, wid: str | None = None) -> Win:
     """Focus, then PROVE it by comparing window IDENTITY, not title text.
 
     Comparing the foreground window's title against the requested substring passes
     whenever some other window happens to share that substring. Resolution above
     has already earned an exact handle, so identity is stricter and free.
     """
-    win = resolve(title)
+    win = resolve(title, wid)
     raise_window(win)
     time.sleep(settle)
     if same_window(win):
         log(f"FOCUS {win.title}")
         print(f"FOCUS_OK: {win.title}")
-        return resolve(title)          # re-read geometry: it may have been restored
+        return resolve(title, wid)      # re-read geometry after the restore
 
     unlock_foreground()
     raise_window(win)
@@ -690,7 +712,7 @@ def focus(title: str, settle: float = 0.45) -> Win:
     if same_window(win):
         log(f"FOCUS(unlock) {win.title}")
         print(f"FOCUS_OK (after unlock): {win.title}")
-        return resolve(title)
+        return resolve(title, wid)
 
     fg = next((w for w in list_windows() if w.id == foreground_id()), None)
     die("FOCUS_FAILED",
@@ -703,7 +725,7 @@ def focus(title: str, settle: float = 0.45) -> Win:
 
 
 def act_shot(a) -> None:
-    win = focus(a.title)
+    win = focus(a.title, wid=a.id)
     time.sleep(a.settle)      # let the UI settle before capturing it
     capture(win, a.out, a.max_width)
     iw, ih = png_size(a.out)
@@ -732,7 +754,7 @@ def act_type(a) -> None:
             ["In a full-screen terminal UI a newline SUBMITS, so the first line",
              "would be sent as a prompt and the rest typed into whatever follows.",
              "Use `paste` for anything multi-line."])
-    focus(a.title)
+    focus(a.title, wid=a.id)
     type_text(a.text)
     time.sleep(0.25)
     log(f"TYPE {len(a.text)} chars into {a.title!r}")
@@ -769,7 +791,7 @@ def act_paste(a) -> None:
             ["Nothing was pasted. Retry; if it repeats, another application is",
              "holding the clipboard open."])
 
-    focus(a.title)
+    focus(a.title, wid=a.id)
     send_chord(PASTE_CHORD)
     time.sleep(0.6)
     log(f"PASTE {len(payload)} chars into {a.title!r}")
@@ -784,7 +806,7 @@ def act_paste(a) -> None:
 
 
 def act_click(a) -> None:
-    focus(a.title)
+    focus(a.title, wid=a.id)
     move_click(a.x, a.y, "right" if a.right else "left", a.double)
     log(f"CLICK {a.x},{a.y} in {a.title!r}")
     print(f"CLICKED {a.x},{a.y}"
@@ -878,6 +900,7 @@ def main() -> int:
     ap.add_argument("action", choices=["doctor", "list", "find", "focus", "shot",
                                        "type", "paste", "key", "click", "scroll"])
     ap.add_argument("--title")
+    ap.add_argument("--id", help="target a window by handle from `list`, for when a title is ambiguous or the app renames its own window")
     ap.add_argument("--text")
     ap.add_argument("--file")
     ap.add_argument("--keys")
@@ -906,9 +929,9 @@ def main() -> int:
         for w in list_windows():
             print(w.line())
     elif a.action == "find":
-        print(resolve(a.title).line())
+        print(resolve(a.title, a.id).line())
     elif a.action == "focus":
-        focus(a.title)
+        focus(a.title, wid=a.id)
     elif a.action == "shot":
         if not a.out:
             die("NO_OUT", "--out is required for shot")
@@ -922,7 +945,7 @@ def main() -> int:
     elif a.action == "key":
         if not a.keys:
             die("NO_KEYS", "--keys is required, e.g. enter, esc, ctrl+shift+p")
-        focus(a.title)
+        focus(a.title, wid=a.id)
         send_chord(a.keys)
         time.sleep(0.3)
         log(f"KEY {a.keys} into {a.title!r}")
@@ -932,7 +955,7 @@ def main() -> int:
             die("NO_COORDS", "--x and --y are required for click")
         act_click(a)
     elif a.action == "scroll":
-        focus(a.title)
+        focus(a.title, wid=a.id)
         scroll(a.amount)
         log(f"SCROLL {a.amount} in {a.title!r}")
         print(f"SCROLLED {a.amount}")
