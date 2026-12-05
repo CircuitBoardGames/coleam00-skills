@@ -1,0 +1,107 @@
+"""build-dark-factory's harness driver `appproc.HttpApp` against a server that talks a lot.
+
+Ticket CircuitBoardGames/coleam00-skills#50: the server's stdout and stderr went to a pipe nothing read while
+the journey ran, so a server that logged more than one pipe buffer (64 KB on Linux) blocked inside `write()` and
+stopped answering. These start a real server on loopback; `boot_timeout_s` and the request count keep a
+regression to a failure within seconds instead of a hang."""
+import importlib.util
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+HARNESS = Path(__file__).resolve().parents[1] / ".claude/skills/build-dark-factory/templates/harness"
+_spec = importlib.util.spec_from_file_location("bdf_appproc", HARNESS / "appproc.py")
+appproc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(appproc)
+
+# Writes BOOT_KB kilobytes to stdout before it binds, then one ~1 KB access-log line to stderr per request:
+# the shape of a bundler's boot banner followed by a dev server's request log.
+SERVER = r'''
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, boot_kb = int(sys.argv[1]), int(sys.argv[2])
+for i in range(boot_kb):
+    print(f"boot {i:06d} " + "x" * 1012, flush=True)
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"status": "ok"}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, fmt, *args):
+        sys.stderr.write("access " + (fmt % args) + " " + "y" * 1000 + "\n")
+        sys.stderr.flush()
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+def _app(tmp_path, body=SERVER, boot_kb=0, boot_timeout_s=10):
+    script = tmp_path / "server.py"
+    script.write_text(body, encoding="utf-8")
+    return appproc.HttpApp({"http": {"start": f"{sys.executable} {script} {{port}} {boot_kb}",
+                                     "health_path": "/health", "health_contains": "ok",
+                                     "boot_timeout_s": boot_timeout_s}})
+
+
+@pytest.fixture
+def reap():
+    """Kill whatever server a failing test left behind; a leaked one would outlive the run."""
+    apps = []
+    yield apps.append
+    for app in apps:
+        if app.proc and app.proc.poll() is None:
+            app.proc.kill()
+            app.proc.wait()
+
+
+def test_a_server_that_logs_a_megabyte_while_booting_still_becomes_healthy(tmp_path, reap):
+    """Before the fix: blocked in write() at ~64 KB, never bound its port, AppDidNotStart after boot_timeout_s."""
+    app = _app(tmp_path, boot_kb=1024)
+    reap(app)
+    with app:
+        assert app.get("/health")[0] == 200
+        assert app.log_path.stat().st_size > 1024 * 1024    # all of it reached the file
+
+
+def test_a_server_that_logs_every_request_keeps_answering_through_the_journey(tmp_path, reap):
+    """Before the fix: the access log filled the pipe after ~60 requests and the next GET timed out after 15 s."""
+    app = _app(tmp_path)
+    reap(app)
+    with app:
+        for _ in range(150):                      # ~150 KB of stderr, more than two pipe buffers
+            assert app.get("/health")[0] == 200
+
+
+def test_a_server_that_dies_before_answering_still_reports_the_tail_of_its_output(tmp_path, reap):
+    """The early-exit message read the pipe; it now reads the file, and must still carry the cause."""
+    app = _app(tmp_path, body="import sys\nprint('z' * 200000)\nsys.exit('the port is already taken')\n")
+    reap(app)
+    with pytest.raises(appproc.AppDidNotStart) as e:
+        app.__enter__()
+    assert "exited with 1" in str(e.value)
+    assert "the port is already taken" in str(e.value)
+
+
+def test_a_server_that_never_becomes_healthy_is_torn_down_and_its_log_removed(tmp_path, reap):
+    """`with` never calls __exit__ when __enter__ raises: the server outlived the gate, holding its port."""
+    app = _app(tmp_path, body="import time\nprint('listening soon', flush=True)\ntime.sleep(600)\n",
+               boot_timeout_s=1)
+    reap(app)
+    with pytest.raises(appproc.AppDidNotStart, match="never became healthy"):
+        with app:
+            pass
+    assert app.proc.poll() is not None, "the never-healthy server was left running"
+    assert app.log_path is None
+
+
+def test_teardown_removes_the_output_file(tmp_path, reap):
+    app = _app(tmp_path)
+    reap(app)
+    with app:
+        log = app.log_path
+        assert log is not None and log.exists()
+    assert not log.exists()
+    assert app.proc.poll() is not None

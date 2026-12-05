@@ -22,14 +22,17 @@ The universal parts, kept in one place because getting them wrong is subtle:
     crashed app becomes a green run
   * TEAR DOWN on every path including failure, or a leaked process holds the port and
     poisons the next lap
+  * the server's output goes to a FILE, never a pipe nobody reads (see HttpApp)
 """
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -65,22 +68,44 @@ def _argv(cmd: str) -> list[str]:
 
 # --------------------------------------------------------------------------- http
 class HttpApp:
-    """A server on a dynamic port, polled until healthy."""
+    """A server on a dynamic port, polled until healthy.
+
+    ITS OUTPUT GOES TO A TEMP FILE, NOT `subprocess.PIPE`. Nothing reads a pipe while the
+    journey runs, and Popen does not drain one in the background, so a server that logs
+    more than one pipe buffer (64 KB on Linux) blocks inside `write()` and stops answering:
+    "never became healthy in time" if it fills during boot, a request timing out mid-E2E
+    if it fills later. Dev servers (vite, next, webpack) and a plain access log get there in
+    seconds. A file never fills up, and its tail is still there for the error message.
+    """
 
     def __init__(self, cfg: dict) -> None:
         self.cfg = cfg.get("http", {})
         self.port = _free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.proc: subprocess.Popen | None = None
+        self.log_path: Path | None = None
 
     def __enter__(self) -> "HttpApp":
         cmd = self.cfg.get("start", "").replace("{port}", str(self.port))
         if not cmd:
             raise AppDidNotStart("driver=http but http.start is empty in harness.config.json")
-        self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True,
-                                     encoding="utf-8", errors="replace")
-        self._await_health()
+        fd, path = tempfile.mkstemp(prefix="app-", suffix=".log")
+        self.log_path = Path(path)
+        try:
+            self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=fd,
+                                         stderr=subprocess.STDOUT)
+        except BaseException:
+            self.__exit__()
+            raise
+        finally:
+            os.close(fd)            # the child holds its own copy; ours is not needed
+        try:
+            self._await_health()
+        except BaseException:
+            # `with` never calls __exit__ when __enter__ raises, so a server that never
+            # became healthy would outlive the gate and hold its port into the next lap.
+            self.__exit__()
+            raise
         print(f"APP_STARTED port={self.port}", flush=True)
         return self
 
@@ -91,6 +116,24 @@ class HttpApp:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
+        if self.log_path is not None:
+            try:
+                self.log_path.unlink()
+            except OSError:
+                pass
+            self.log_path = None
+
+    def output_tail(self, chars: int = 1500) -> str:
+        """The last `chars` characters the server wrote to stdout and stderr."""
+        if self.log_path is None:
+            return ""
+        try:
+            with open(self.log_path, "rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - chars * 4))
+                return f.read().decode("utf-8", "replace")[-chars:]
+        except OSError:
+            return ""
 
     def _await_health(self) -> None:
         path = self.cfg.get("health_path", "/health")
@@ -99,10 +142,9 @@ class HttpApp:
         last = "never answered"
         while time.time() < deadline:
             if self.proc and self.proc.poll() is not None:
-                out = (self.proc.stdout.read() if self.proc.stdout else "") or ""
                 raise AppDidNotStart(
                     f"the app exited with {self.proc.returncode} before answering:\n"
-                    f"{out[-1500:]}")
+                    f"{self.output_tail()}")
             try:
                 status, body, _ = self.get(path)
                 if status == 200 and (not want or want in body):
