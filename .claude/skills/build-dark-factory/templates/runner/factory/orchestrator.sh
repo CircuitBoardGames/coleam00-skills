@@ -225,10 +225,9 @@ mkdir -p "$LOCKDIR"
 # and exits 0 -- indistinguishable from a factory with nothing to do, which is the one
 # failure mode this whole system exists to avoid.
 #
-# The PID was already being written into the lock and NOTHING read it. Age is the portable
-# test and the safe one: PIDs are reused, and a liveness check that gets it wrong kills a
-# running lap. A lock older than the cap cannot belong to a live workflow -- measured laps
-# run 6 to 20 minutes and the cost cap bounds them well below three hours.
+# Both reapers above run first: age (a lock older than the cap cannot belong to a live
+# workflow -- measured laps run 6 to 20 minutes and the cost cap bounds them well below
+# three hours) and liveness (the pid the dispatch subshell writes, once past GRACE_MIN).
 IN_FLIGHT=$(find "$LOCKDIR" -name '*.lock' 2>/dev/null | wc -l | tr -d ' ')
 if [ "$IN_FLIGHT" -ge "$MAX_PARALLEL" ]; then
   log "at capacity ($IN_FLIGHT/$MAX_PARALLEL), nothing dispatched"
@@ -263,8 +262,8 @@ dispatch() {            # dispatch <workflow> <target-file>
   # other fails. `set +C` immediately after, because noclobber would otherwise break every
   # later `>` in this script.
   #
-  # `$$` is THIS script, which exits once the tick is dispatched. run-workflow.sh rewrites
-  # the lock with its own pid as it starts, so the liveness reaper above reads the lap's.
+  # `$$` is THIS script, which exits once the tick is dispatched, so the dispatch subshell
+  # below overwrites it with its own pid before anything else runs (coleam00-skills#30).
   set -C
   if ! echo "$$ $(date -u +%FT%TZ)" > "$lock" 2>/dev/null; then
     set +C
@@ -294,7 +293,16 @@ dispatch() {            # dispatch <workflow> <target-file>
   # subshell before the line that reports the death.
   #   rc=3 is an ordinary escalation and already reached a human.
   #   anything else non-zero is a FAULT in the runner itself.
+  #
+  # THE LOCK NAMES THE SUBSHELL, the process that releases it and lives exactly as long as
+  # the runner. It used to name `$$`, the orchestrator, which exits within the tick, so
+  # the liveness reaper above read a dead pid and reaped a running lap once it passed
+  # GRACE_MIN, and the freed slot dispatched the same target again. Having the runner
+  # rewrite it was not enough: the runner gets there only after a `git fetch` and API
+  # calls, any of which can hang for longer than GRACE_MIN. `$BASHPID`, not `$$`, which in
+  # a subshell is still the parent's.
   ( trap 'rm -f "$lock"' EXIT INT TERM
+    echo "$BASHPID $(date -u +%FT%TZ) dispatched" > "$lock" || true
     rc=0
     FACTORY_LOCK_HELD="$lock" bash "$RUNNER" "$wf" "$target" || rc=$?
     case "$rc" in

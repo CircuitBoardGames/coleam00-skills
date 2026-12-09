@@ -3,8 +3,10 @@
 Ticket CircuitBoardGames/coleam00-skills#30: orchestrator.sh wrote its own `$$` into the lock, backgrounded
 run-workflow.sh and exited within the tick. The runner trusted FACTORY_LOCK_HELD and never rewrote it, so the
 lock named a dead PID while the lap was still running, and the next tick past FACTORY_LOCK_GRACE_MINUTES
-reaped it. These run the real orchestrator.sh and run-workflow.sh in a scratch repo; state.py is stubbed and
-its `body` call parks the runner until the test releases it."""
+reaped it. The dispatch subshell, which owns the release trap and outlives the runner by microseconds, now
+names itself in the lock before the runner starts: a runner that rewrote it was still reaped when it stalled
+past the grace window before reaching the rewrite. These run the real orchestrator.sh and run-workflow.sh in a
+scratch repo; state.py is stubbed and its `body` call parks the runner until the test releases it."""
 import os
 import shutil
 import subprocess
@@ -49,11 +51,12 @@ def factory(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("FACTORY_")}
     env.update(PATH=f"{shim}{os.pathsep}{os.environ['PATH']}", FACTORY_AUTONOMY="1")
 
-    def tick():
-        r = subprocess.run(["bash", "factory/orchestrator.sh"], cwd=repo, env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=60)
+    def tick(**extra):
+        r = subprocess.run(["bash", "factory/orchestrator.sh"], cwd=repo, env={**env, **extra},
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         return r.stdout + r.stderr
 
+    tick.env = env
     yield repo, tick
     # Let every parked runner finish, so none outlives the test.
     (repo / ".release").touch()
@@ -82,14 +85,39 @@ def _backdate(path, minutes):
     os.utime(path, (old, old))
 
 
-def test_a_dispatched_lock_names_the_running_runner(factory):
+def _parent(pid):
+    """From /proc rather than `ps`, which a slim CI image may not ship."""
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def test_a_dispatched_lock_names_the_live_subshell_that_releases_it(factory):
     repo, tick = factory
     out = tick()
     assert "DISPATCH implement-issue" in out, out
     _await_runner(repo)
     runner = int((repo / ".blocked").read_text())
     pid = _lock_pid(repo)
-    assert pid == runner, f"the lock names PID {pid}, the running runner is {runner}"
+    assert pid == _parent(runner), f"the lock names PID {pid}, the runner's dispatch subshell is {_parent(runner)}"
+    os.kill(pid, 0)                  # alive while the lap runs
+
+
+def test_a_lap_stalled_before_its_runner_does_anything_is_not_reaped(factory):
+    """A runner that hangs early (a `git fetch`, an API call) past the grace window still holds its target."""
+    repo, tick = factory
+    (repo / "factory/stall.sh").write_text(
+        'touch .stalled\nend=$((SECONDS + 60))\n'
+        'while [ ! -e .release ] && [ "$SECONDS" -lt "$end" ]; do sleep 0.05; done\n', encoding="utf-8")
+    out = tick(FACTORY_RUNNER="factory/stall.sh")
+    assert "DISPATCH implement-issue" in out, out
+    deadline = time.time() + 20
+    while not (repo / ".stalled").exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert (repo / ".stalled").exists(), out
+    _backdate(repo / LOCK, 10)       # past FACTORY_LOCK_GRACE_MINUTES (5), well inside the stale cap (180)
+    out = tick(FACTORY_RUNNER="factory/stall.sh")
+    assert "LOCK_REAPED" not in out, out
+    assert (repo / LOCK).exists()
+    assert "at capacity (1/1)" in out, out
 
 
 def test_a_running_lap_past_the_grace_window_is_not_reaped(factory):
@@ -113,3 +141,16 @@ def test_a_lock_whose_process_is_gone_is_still_reaped__control(factory):
     _backdate(repo / LOCK, 10)
     out = tick()
     assert f"LOCK_REAPED {Path(LOCK).name} - its process ({gone.pid}) is gone" in out, out
+
+
+def test_a_hand_run_takes_its_own_lock_naming_itself_and_releases_it__control(factory):
+    """PASSES ON BASE: a runner started without FACTORY_LOCK_HELD still locks the target under its own pid."""
+    repo, tick = factory
+    hand = subprocess.Popen(["bash", "factory/run-workflow.sh", "implement-issue", TARGET], cwd=repo, env=tick.env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    _await_runner(repo)
+    assert _lock_pid(repo) == hand.pid == int((repo / ".blocked").read_text())
+    assert "hand-run" in (repo / LOCK).read_text(encoding="utf-8")
+    (repo / ".release").touch()
+    out, _ = hand.communicate(timeout=30)
+    assert not (repo / LOCK).exists(), out

@@ -336,8 +336,9 @@ prepare_worktree_path() {   # prepare_worktree_path <path>
 # to prevent.
 #
 # When the orchestrator dispatched us it exports FACTORY_LOCK_HELD and we trust it - it
-# already holds the lock and releases it on its own trap. Otherwise we take one, with the
-# same key and the same atomic O_EXCL create, and release it on exit.
+# already holds the lock, names its own live dispatch subshell in it, and releases it on
+# that subshell's trap; nothing here writes to it (coleam00-skills#30). Otherwise we take
+# one, with the same key and the same atomic O_EXCL create, and release it on exit.
 if [ -z "${FACTORY_LOCK_HELD:-}" ]; then
   SELF_LOCKDIR=".factory/locks-runtime"
   mkdir -p "$SELF_LOCKDIR"
@@ -355,12 +356,6 @@ if [ -z "${FACTORY_LOCK_HELD:-}" ]; then
   set +C
   trap 'rm -f "$SELF_LOCK"' EXIT INT TERM
   log "LOCK_TAKEN $SELF_LOCK (hand-run)"
-else
-  # The dispatcher created this lock with ITS pid, and the dispatcher exits seconds after
-  # backgrounding us. The orchestrator's liveness reaper reads that pid, so a lock left
-  # naming it was reaped from under a lap still running once the lap passed
-  # FACTORY_LOCK_GRACE_MINUTES (coleam00-skills#30). This process is the lap: name it.
-  echo "$$ $(date -u +%FT%TZ) dispatched" > "$FACTORY_LOCK_HELD"
 fi
 
 # --- pre-flight, before anything that could commit ---------------------------
