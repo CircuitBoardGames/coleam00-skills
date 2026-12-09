@@ -355,6 +355,12 @@ if [ -z "${FACTORY_LOCK_HELD:-}" ]; then
   set +C
   trap 'rm -f "$SELF_LOCK"' EXIT INT TERM
   log "LOCK_TAKEN $SELF_LOCK (hand-run)"
+else
+  # The dispatcher created this lock with ITS pid, and the dispatcher exits seconds after
+  # backgrounding us. The orchestrator's liveness reaper reads that pid, so a lock left
+  # naming it was reaped from under a lap still running once the lap passed
+  # FACTORY_LOCK_GRACE_MINUTES (coleam00-skills#30). This process is the lap: name it.
+  echo "$$ $(date -u +%FT%TZ) dispatched" > "$FACTORY_LOCK_HELD"
 fi
 
 # --- pre-flight, before anything that could commit ---------------------------

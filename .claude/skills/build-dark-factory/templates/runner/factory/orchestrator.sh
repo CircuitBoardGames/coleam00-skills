@@ -262,6 +262,9 @@ dispatch() {            # dispatch <workflow> <target-file>
   # `set -C` makes the redirect O_EXCL: exactly one of the racers creates the file and the
   # other fails. `set +C` immediately after, because noclobber would otherwise break every
   # later `>` in this script.
+  #
+  # `$$` is THIS script, which exits once the tick is dispatched. run-workflow.sh rewrites
+  # the lock with its own pid as it starts, so the liveness reaper above reads the lap's.
   set -C
   if ! echo "$$ $(date -u +%FT%TZ)" > "$lock" 2>/dev/null; then
     set +C
