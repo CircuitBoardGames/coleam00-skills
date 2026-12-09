@@ -72,7 +72,10 @@ fail() {
 # tripwire clears and before any check runs. Asserted rather than assumed: if this can be
 # called on an `open` PR, then it can be called on a PR nobody independently validated,
 # and the state machine is the only thing that knows the difference.
-PR_STATE="$(python factory/state.py get "$PR_FILE" | grep '^state=' | cut -d= -f2)"
+# Read ONCE and kept: section 3b needs the same record's `issue=`, and a second call that
+# failed there read as "no issue, so no assumption" and merged (coleam00-skills#29).
+PR_META="$(python factory/state.py get "$PR_FILE")"
+PR_STATE="$(printf '%s\n' "$PR_META" | grep '^state=' | cut -d= -f2)"
 if [ "$PR_STATE" != "validating" ]; then
   echo "GATE_REFUSED: $PR_FILE is '$PR_STATE', expected 'validating'." >&2
   echo "  The gate runs INSIDE the validate-pr workflow, after the tripwire and after" >&2
@@ -188,16 +191,25 @@ fi
 # plan node escalates instead. That distinction is the whole safety argument.
 ASSUMPTION_FILE=".factory/assumptions/$(basename "${PR_FILE%.md}" | sed 's/^gh-pr-//').txt"
 ASSUMPTIONS=""
-[ -s "$ASSUMPTION_FILE" ] && ASSUMPTIONS="$(cat "$ASSUMPTION_FILE")"
+ASSUMPTIONS_UNMAPPED=0
+if [ -s "$ASSUMPTION_FILE" ]; then ASSUMPTIONS="$(cat "$ASSUMPTION_FILE")" || fail "cannot read the recorded assumptions in $ASSUMPTION_FILE"; fi
 if [ -z "$ASSUMPTIONS" ]; then
-  ISSUE_FOR_ASSUMPTIONS="$(python factory/state.py get "$PR_FILE" 2>/dev/null | grep '^issue=' | head -1 | cut -d= -f2- || true)"
-  if [ -n "${ISSUE_FOR_ASSUMPTIONS:-}" ]; then
+  ISSUE_FOR_ASSUMPTIONS="$(printf '%s\n' "$PR_META" | grep '^issue=' | head -1 | cut -d= -f2- || true)"
+  if [ -z "${ISSUE_FOR_ASSUMPTIONS:-}" ]; then
+    # No issue to key the lookup on. If ANY assumption is on file it may be this PR's, and
+    # "could not look" is not "nothing there": hold.
+    if [ -n "$(ls -A .factory/assumptions 2>/dev/null)" ]; then
+      AUTOMERGE_ALLOWED=0
+      ASSUMPTIONS_UNMAPPED=1
+      echo "GATE_NOTE: $PR_FILE names no issue and .factory/assumptions/ is not empty; a recorded assumption cannot be ruled out, auto-merge refused."
+    fi
+  else
     # The SAME key run-workflow.sh writes under: its ISSUE_ID, which is the issue file's
     # basename on the file backend and `issue-<n>` for `gh:issue:<n>`. This used to turn
     # the colons into dashes and look for `gh-issue-<n>.txt`, a file nothing writes, so on
     # the GitHub backend the hold never fired and the PR auto-merged (coleam00-skills#29).
     A2=".factory/assumptions/$(basename "${ISSUE_FOR_ASSUMPTIONS%.md}" | sed 's/^gh:issue:/issue-/').txt"
-    [ -s "$A2" ] && ASSUMPTIONS="$(cat "$A2")"
+    if [ -s "$A2" ]; then ASSUMPTIONS="$(cat "$A2")" || fail "cannot read the recorded assumptions in $A2"; fi
   fi
 fi
 if [ -n "$ASSUMPTIONS" ]; then
@@ -234,6 +246,11 @@ case "$DECISION" in
           echo ""
           echo "Merge to accept, or say what the value should be and it will be rebuilt."
         fi
+        if [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ]; then
+          echo ""
+          echo "This PR record names no issue, and \`.factory/assumptions/\` is not empty, so the"
+          echo "gate cannot tell whether this change rests on one of them. A human decides."
+        fi
         if [ "$UNCAL" -gt 0 ]; then
           echo "Auto-merge is also refused because $UNCAL claim(s) have no calibrated threshold:"
           echo "$UNCAL_DETAIL"
@@ -248,6 +265,7 @@ case "$DECISION" in
       } | note || true
       HELD_WHY=""
       [ -n "$ASSUMPTIONS" ] && HELD_WHY="a recorded assumption"
+      [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ] && HELD_WHY="assumptions on file that cannot be matched to this PR"
       [ "$UNCAL" -gt 0 ] && HELD_WHY="${HELD_WHY:+$HELD_WHY and }uncalibrated locks"
       echo "GATE_PASS_HELD pr=$PR_FILE  (markers green, verdict approve, auto-merge held: ${HELD_WHY:-unknown})"
       exit 0
