@@ -25,6 +25,7 @@ gate applies to your test output, applied here.
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import io
 import re
@@ -150,6 +151,34 @@ def audit_config(run: Path):
             f"{len(read_sh)} read in shell, {len(read_py)} read by python children")
 
 
+def literal_transitions(block: str) -> dict[str, set[str]] | None:
+    """The TRANSITIONS = {...} block read as data, or None if it is not plain data.
+
+    Parsed, never exec'd: with --repo this is the AUDITED repo's state.py, not our template,
+    and a dict literal evaluates every value expression in it. Accepts string keys mapping
+    to a set literal of strings or an empty set() - the shape the template ships.
+    """
+    try:
+        node = ast.parse(block).body[0].value
+    except (SyntaxError, IndexError, AttributeError):
+        return None
+    if not isinstance(node, ast.Dict):
+        return None
+    table: dict[str, set[str]] = {}
+    for k, v in zip(node.keys, node.values):
+        if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+            return None
+        if (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "set"
+                and not v.args and not v.keywords):
+            table[k.value] = set()
+        elif isinstance(v, ast.Set) and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in v.elts):
+            table[k.value] = {e.value for e in v.elts}
+        else:
+            return None
+    return table
+
+
 # =============================================================================
 def audit_states(run: Path):
     """A state nothing can leave, or nothing acts on, is where the queue stops silently."""
@@ -160,9 +189,12 @@ def audit_states(run: Path):
     if not m:
         finding("states: TRANSITIONS table not found in state.py")
         return
-    ns: dict = {}
-    exec(m.group(0), ns)                                   # noqa: S102 - our own template
-    T = ns["TRANSITIONS"]
+    T = literal_transitions(m.group(0))
+    if T is None:
+        finding("states: TRANSITIONS in state.py is not a plain table of state-name strings "
+                "to sets of them ({...} or set()), so it was not read. This audit never "
+                "executes the audited repo's code")
+        return
 
     # 1. every literal state any script WRITES must exist in the table.
     written: dict[str, list[str]] = {}

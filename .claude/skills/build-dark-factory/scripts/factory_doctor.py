@@ -865,6 +865,11 @@ def check_browser_available(root: Path, rep: Report) -> None:
     Declared and checked at setup instead, where the answer is an install command.
     `install_check` is empty by default: an app with no screen should not be told to
     install a browser.
+
+    The command is NOT run, only looked up on PATH. It comes from the audited repo's
+    harness.config.json, which guard.py does not protect, so running it would execute
+    whatever an agent-authored change put there - and this doctor runs on agent-authored
+    trees, as the operator. It reads; it never executes what it reads.
     """
     cfg = root / "harness" / "harness.config.json"
     if not cfg.is_file():
@@ -886,18 +891,10 @@ def check_browser_available(root: Path, rep: Report) -> None:
                 f"the e2e rung drives a browser and this machine does not have one. "
                 f"{b.get('install_hint', 'install it, and on whatever runs the factory too')}")
         return
-    try:
-        p = subprocess.run([exe, *argv[1:]], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-        ok = p.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        ok = False
-    if ok:
-        rep.add(OK, "browser", f"the declared browser check passes: {cmd}")
-    else:
-        rep.add(FAIL, "browser",
-                f"the declared browser check failed: {cmd}",
-                f"it is on PATH but does not run. {b.get('install_hint', '')}".strip())
+    rep.add(OK, "browser",
+            f"the declared browser check's program is on PATH: {argv[0]} ({exe}). Not run: "
+            f"the doctor never executes a command it read from the repo; run `{cmd}` "
+            f"yourself to prove the browser starts")
 
 
 SCAFFOLD_SENTINEL = "SCAFFOLD_EXAMPLE_DELETE_THIS_LINE_WHEN_YOU_WRITE_YOUR_OWN"
