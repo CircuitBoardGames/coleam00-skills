@@ -192,7 +192,11 @@ ASSUMPTIONS=""
 if [ -z "$ASSUMPTIONS" ]; then
   ISSUE_FOR_ASSUMPTIONS="$(python factory/state.py get "$PR_FILE" 2>/dev/null | grep '^issue=' | head -1 | cut -d= -f2- || true)"
   if [ -n "${ISSUE_FOR_ASSUMPTIONS:-}" ]; then
-    A2=".factory/assumptions/$(basename "${ISSUE_FOR_ASSUMPTIONS%.md}" | tr ':' '-').txt"
+    # The SAME key run-workflow.sh writes under: its ISSUE_ID, which is the issue file's
+    # basename on the file backend and `issue-<n>` for `gh:issue:<n>`. This used to turn
+    # the colons into dashes and look for `gh-issue-<n>.txt`, a file nothing writes, so on
+    # the GitHub backend the hold never fired and the PR auto-merged (coleam00-skills#29).
+    A2=".factory/assumptions/$(basename "${ISSUE_FOR_ASSUMPTIONS%.md}" | sed 's/^gh:issue:/issue-/').txt"
     [ -s "$A2" ] && ASSUMPTIONS="$(cat "$A2")"
   fi
 fi
