@@ -41,6 +41,29 @@ STATE="$(read_fm state)"
 [ -n "$BRANCH" ] || { echo "MERGE_REFUSED: no branch on $PR_FILE"; exit 1; }
 [ "$STATE" = "passed" ] || { echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1; }
 
+# --- a recorded assumption holds the merge, whoever calls this ---------------
+# gate.sh refuses the AUTO-merge of a PR built on a product value the factory chose, and
+# records that PR `passed`. `state.py next` answers `merge` for every `passed` PR, so at
+# level 3 the orchestrator called this script on it one tick later and the hold lasted
+# exactly one tick (coleam00-skills#29). The assumption is on disk, so it is re-checked
+# here like every other gate, and no caller can merge past it: a human merges the PR, or
+# deletes the file to accept the assumption.
+#
+# Keyed as run-workflow.sh writes it and gate.sh reads it: the issue file's basename on
+# the file backend, `issue-<n>` for `gh:issue:<n>`. `-e`, not `-s`: an empty file is a
+# write that went wrong, not an assumption that was withdrawn. With no issue to key on,
+# any recorded assumption could be this PR's, so that refuses too.
+if [ -n "$ISSUE" ]; then
+  HOLD_FILE=".factory/assumptions/$(basename "${ISSUE%.md}" | sed 's/^gh:issue:/issue-/').txt"
+  if [ -e "$HOLD_FILE" ]; then
+    echo "MERGE_REFUSED: held for a recorded assumption ($HOLD_FILE); a human decides. Merge it by hand, or delete that file to accept the assumption."
+    exit 1
+  fi
+elif [ -n "$(ls -A .factory/assumptions 2>/dev/null)" ]; then
+  echo "MERGE_REFUSED: $PR_FILE names no issue while .factory/assumptions/ is not empty, so a recorded assumption cannot be ruled out"
+  exit 1
+fi
+
 if [ "$GH" -eq 1 ]; then
   git fetch --quiet origin main "$BRANCH" || { echo "MERGE_REFUSED: cannot fetch from origin"; exit 1; }
   BASE="origin/main"
