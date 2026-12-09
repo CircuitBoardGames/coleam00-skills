@@ -222,6 +222,11 @@ materialise() {         # materialise <issue-target>
 # the committed diff, so the wall was real in one direction and imaginary in the other.
 # A node with Read+Glob+Grep could open .factory/holdout/e2e.py and write code aimed at
 # the exact assertions. --disallowedTools is enforced by the agent, not by the prompt.
+#
+# It denies the Read/Glob/Grep TOOLS only. A Bash grant that can print a file reads straight
+# past it: an interpreter (`python -c`), or `git show` / `git log -p` on the history the
+# tracked holdout lives in. So no node holds an interpreter, and the builder-side nodes
+# (prime, plan, implement, fix) hold no git command that can print a tracked file.
 HOLDOUT_DENY="Read($FACTORY_HOLDOUT_DIR/**) Glob($FACTORY_HOLDOUT_DIR/**) Grep($FACTORY_HOLDOUT_DIR/**)"
 
 node() {                # node <name> <model> <prompt-file> <allowed-tools>
@@ -398,22 +403,20 @@ case "$WORKFLOW" in
 
     (
       cd "$WT"
+      # The exact `git log` prime.md asks for, not `git log:*`: `git log -p` prints the
+      # holdout from history, and prime's report is what the plan and the builder read.
       node prime     "$MODEL_CHEAP"   "$ROOT/factory/prompts/prime.md" \
-           "Read,Glob,Grep,Bash(git log:*),Bash(git ls-files:*)"
+           "Read,Glob,Grep,Bash(git log -10 --oneline),Bash(git ls-files:*)"
       node plan      "$MODEL_PREMIUM" "$ROOT/factory/prompts/plan.md" \
            "Read,Glob,Grep,Write"
-      # `Bash(python -c:*)` added 2026-08-10. The node could previously execute exactly one
-      # command -- the quick gate -- so it could not measure anything, and it was handed an
-      # issue that is entirely about counting things on a screen. It asked to run a
-      # one-liner, was refused, and stopped to ask a human who was not there.
-      #
-      # This does weaken the `--quick`-only leash, and the leash was never what enforced
-      # the property anyway. What stops a builder tuning against the gate is that the
-      # VALIDATOR re-runs everything independently, that 22 mutations must all be caught,
-      # and that the ratchet refuses a quieter harness. Tool scoping was a nudge, and
-      # keeping a nudge that costs a whole lap is not a trade worth making.
+      # The quick gate and nothing else, as on the fix node. `Bash(python -c:*)` was here
+      # (2026-08-10, for a measurement the node could not make) and was removed: an
+      # interpreter is arbitrary code, so it read the holdout past HOLDOUT_DENY and made
+      # every other entry on this list moot, on a node that acts on untrusted issue text.
+      # A measurement the node needs is a check it adds to the harness and runs through
+      # the gate, where it is in the diff the validator reads.
       node implement "$MODEL_CHEAP"   "$ROOT/factory/prompts/implement.md" \
-           "Read,Glob,Grep,Edit,Write,Bash(python -c:*),Bash($FACTORY_VALIDATE_QUICK)"
+           "Read,Glob,Grep,Edit,Write,Bash($FACTORY_VALIDATE_QUICK)"
     ) || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
            escalate "$(cat "$RUNDIR/NODE_FAILURE" 2>/dev/null || echo 'a build node failed, reason not recorded')"; }
 
@@ -502,7 +505,8 @@ case "$WORKFLOW" in
     # to ask a human who was not there and wrote no PR record at all. The workflow caught
     # that (the `-s "$PRFILE"` check below), but a node starved of a read-only command it
     # needs fails somewhere downstream of the denial, and the escalation names the
-    # symptom. `git fetch` is deliberately NOT here: it mutates refs.
+    # symptom. `git fetch` is deliberately NOT here: it mutates refs. These can print the
+    # holdout from history; review is not builder-side, and no builder node reads its output.
     node review "$MODEL_CHEAP" "$ROOT/factory/prompts/review.md" \
         "Read,Glob,Grep,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git status:*),Write" \
         || escalate "review node failed"

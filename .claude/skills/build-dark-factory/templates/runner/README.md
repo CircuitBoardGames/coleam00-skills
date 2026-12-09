@@ -135,8 +135,10 @@ previous node's context inherits its reasoning, and the entire holdout argument 
 some nodes not having seen it.
 
 **The holdout is enforced by the agent's deny list, not by a prompt.** `--disallowedTools`
-on `$FACTORY_HOLDOUT_DIR`. Test it in both directions before believing it: without the
-deny the agent returns the file's first line, with it the agent returns blocked.
+on `$FACTORY_HOLDOUT_DIR`. It covers Read/Glob/Grep only, so no node is granted an
+interpreter, and the builder-side nodes get no `git` command that can print a tracked file.
+Test it in both directions before believing it: without the deny the agent returns the
+file's first line, with it the agent returns blocked.
 
 **Governance is read from the BASE branch.** A PR must not be able to weaken the rulebook
 it is about to be judged against.

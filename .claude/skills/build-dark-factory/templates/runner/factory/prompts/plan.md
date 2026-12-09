@@ -44,10 +44,11 @@ misunderstood the issue: say so and escalate rather than planning the change.
 something yourself; you will be refused, and refusal here is silent - the request goes to a
 human who is not there. State the measurement as the implement node's first task instead.
 
-**The implement node has** `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash(python -c:*)` for
-measurement, and `Bash({{quick}})`. It has no `git`, no `gh`, and no
-other shell. A task that needs anything else does not fail loudly: the node asks for
-approval, nobody answers, and it stops having changed nothing. A whole lap was lost that
+**The implement node has** `Read`, `Glob`, `Grep`, `Edit`, `Write` and `Bash({{quick}})`.
+It has no interpreter, no `git`, no `gh`, and no other shell: a measurement it needs is
+a check it adds to the harness and runs through `{{quick}}`. A task that needs anything
+else does not fail loudly: the node asks for approval, nobody answers, and it stops having
+changed nothing. A whole lap was lost that
 way - write no task the next node cannot perform.
 
 ## Write the plan to `{{rundir}}/plan.md`
