@@ -217,7 +217,9 @@ PROSE_READ_RE = re.compile(
 
 def git(root: Path, *args: str) -> tuple[int, str]:
     try:
-        r = subprocess.run(["git", "-C", str(root), *args],
+        # core.fsmonitor in the audited repo's own git config is a program git runs on an index
+        # refresh (ls-files, check-ignore); the doctor runs as the operator, so it is switched off.
+        r = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", *args],
                            capture_output=True, text=True, timeout=20)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError):

@@ -38,3 +38,21 @@ def test_a_browser_program_missing_from_path_still_fails__control(tmp_path):
     """PASSES ON BASE: the PATH lookup that reports a missing browser is kept unchanged by the fix."""
     found = _browser_findings(tmp_path, "no-such-browser-binary-for-this-test --version")
     assert [f.level for f in found] == [doctor.FAIL], found
+
+
+def test_git_does_not_run_the_audited_repos_fsmonitor(tmp_path):
+    """The doctor's git calls ignore a core.fsmonitor program set in the audited repo's config."""
+    import subprocess
+    marker = tmp_path / "ran"
+    hook = tmp_path / "fsmon.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    hook.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "f").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "f"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)], check=True)
+    doctor.git(repo, "ls-files")
+    doctor.git(repo, "check-ignore", "-q", "f")
+    assert not marker.exists(), "factory_doctor.git() ran the audited repo's core.fsmonitor program"
