@@ -445,9 +445,14 @@ case "$WORKFLOW" in
     # validated, and waiting with the reasoning at the top, and the human answers a
     # concrete question about a running thing rather than an abstract one in the dark.
     if [ -s "$RUNDIR/ASSUMPTIONS" ]; then
-      mkdir -p .factory/assumptions
-      cp "$RUNDIR/ASSUMPTIONS" ".factory/assumptions/$ISSUE_ID.txt" 2>/dev/null || true
-      log "ASSUMPTIONS_RECORDED $(grep -c . "$RUNDIR/ASSUMPTIONS" 2>/dev/null || echo 0) - the build continues; the MERGE will be held"
+      # NOT `|| true`. This file IS the hold: gate.sh and merge.sh find the assumption only
+      # here, so a copy that failed (disk full, permissions) let the PR auto-merge while
+      # this log said the merge would be held. No file, no build.
+      if ! { mkdir -p .factory/assumptions && cp "$RUNDIR/ASSUMPTIONS" ".factory/assumptions/$ISSUE_ID.txt"; }; then
+        git worktree remove "$WT" --force >/dev/null 2>&1 || true
+        escalate "could not record the plan's assumptions at .factory/assumptions/$ISSUE_ID.txt; without that file nothing holds the merge, so the build stops here"
+      fi
+      log "ASSUMPTIONS_RECORDED $(grep -c . "$RUNDIR/ASSUMPTIONS" 2>/dev/null || echo 0) at .factory/assumptions/$ISSUE_ID.txt - the build continues; the MERGE will be held"
       sed 's/^/    /' "$RUNDIR/ASSUMPTIONS" | head -20
     fi
 
