@@ -153,6 +153,12 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 |---|---|
 | `build-signal-engine` | Interviews you about what you need to keep up with, what you missed last month and where it showed up, then builds a system from scratch that reads every source you care about (changelogs, communities, feeds, videos), makes a quick decision on every item, and hands an LLM only what survives for one daily digest. Built a stage at a time into your repo, each proven on real data |
 
+**Security: what your agent runs**
+
+| Skill | What it does |
+|---|---|
+| `agent-config-audit` | Read-only audit of everything a repo's agent config can run on its own: Claude Code hooks and helpers, MCP servers, Codex, Cursor and Gemini CLI config, VS Code folder-open tasks, allow rules, auto-approval and plugin sources. Also checks dependencies (missing lockfiles, known-poisoned releases, code-running `.pth` files), secrets saved in `settings.local.json` or pasted into stored Claude Code and Codex conversations, and known-bad editor extensions. Flags downloads piped to a shell, encoded commands, `ANTHROPIC_BASE_URL` overrides, unpinned MCP packages and secrets in config, explains each in plain words with the fix, and never prints a secret. Point it at a repo before you open it, or at your whole code folder |
+
 **Tools**
 
 | Skill | What it does |
@@ -160,6 +166,7 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 | `agent-browser` | Browser automation for the agent: navigate, fill, click, screenshot, extract |
 | `ast-grep` | Structural code search by AST pattern instead of text |
 | `drive-screen` | Real desktop control: focus a window, type, paste, click, screenshot. Windows, macOS, Linux |
+| `edit-video` | Edits talking-head footage into a finished video the agent verifies without watching: tight cuts placed with forced alignment, pauses and slips removed, punch-ins and split edits, scene-change transitions, captions, HyperFrames B-roll, inserted segments, and a loudness-normalised, sync-checked export. Run `doctor.py` first |
 | `setup-ai-tutor` | Stands up the course's sample project. Sample-specific, so adapt it or delete it |
 
 ## Using these with other agents
