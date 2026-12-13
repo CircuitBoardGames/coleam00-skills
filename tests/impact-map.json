@@ -1,30 +1,66 @@
 {
  "generated": {
-  "sha": "9fa08370eb9a27e2686b584a12899c8268c217e0",
-  "time": "2026-12-06T05:32:25Z"
+  "sha": "31dcad343c449ae6ba1c4b1b332ae544c5103859",
+  "time": "2026-12-13T05:36:54Z"
  },
  "tests": {
+  "tests/test_assumptions_record_fails_closed.py": [
+   ".claude/skills/build-dark-factory/templates/runner/factory/config.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/gh_backend.py",
+   ".claude/skills/build-dark-factory/templates/runner/factory/node_failure.py",
+   ".claude/skills/build-dark-factory/templates/runner/factory/run-workflow.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/state.py",
+   "tests/test_assumptions_record_fails_closed.py"
+  ],
+  "tests/test_audit_runner_states.py": [
+   ".claude/skills/build-dark-factory/templates/runner/factory/",
+   "tests/test_audit_runner_states.py"
+  ],
+  "tests/test_ci_workflow_takes_no_pr_text.py": [
+   ".forgejo/workflows/python.yml",
+   "tests/test_ci_workflow_takes_no_pr_text.py"
+  ],
+  "tests/test_dispatch_lock_pid.py": [
+   ".claude/skills/build-dark-factory/templates/runner/factory/config.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/orchestrator.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/run-workflow.sh",
+   "tests/test_dispatch_lock_pid.py"
+  ],
+  "tests/test_factory_doctor_browser_check.py": [
+   "tests/test_factory_doctor_browser_check.py"
+  ],
+  "tests/test_gate_assumptions_hold.py": [
+   ".claude/skills/build-dark-factory/templates/runner/factory/gate.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/run-workflow.sh",
+   "tests/test_gate_assumptions_hold.py"
+  ],
   "tests/test_harness_appproc.py": [
    "tests/test_harness_appproc.py"
+  ],
+  "tests/test_held_pr_is_never_merged.py": [
+   ".claude/skills/build-dark-factory/templates/runner/factory/config.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/gh_backend.py",
+   ".claude/skills/build-dark-factory/templates/runner/factory/guard.py",
+   ".claude/skills/build-dark-factory/templates/runner/factory/merge.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/orchestrator.sh",
+   ".claude/skills/build-dark-factory/templates/runner/factory/state.py",
+   "tests/test_held_pr_is_never_merged.py"
   ],
   "tests/test_run_ablation.py": [
    ".claude",
    ".claude/settings.json",
    ".claude/skills/ablate-ai-layer/scripts/run_ablation.py",
-   "10",
-   "19",
+   "0a",
    "37",
-   "41",
    "48",
    "49",
    "51",
-   "54",
-   "5b",
+   "5d",
    "5f",
+   "61",
    "63",
    "6e",
    "71",
-   "90",
    "9b",
    "9e",
    "CLAUDE.md",
@@ -32,18 +68,20 @@
    "a0",
    "a3",
    "a4",
+   "a8",
+   "b7",
    "b8",
    "branches",
+   "c1",
    "c2",
-   "c8",
    "cc",
    "cwd.txt",
    "d5",
    "d6",
+   "da",
    "de",
    "e3",
-   "e7",
-   "f2",
+   "ea",
    "fc",
    "h.json",
    "heads",
