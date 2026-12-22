@@ -1,4 +1,4 @@
-"""ClaudeCode#3118 (deepsec): every action and every tool this repo's CI runs is named by a commit id, not by a tag.
+"""deepsec: every action and every tool this repo's CI runs is named by a commit id, not by a tag.
 
 `actions/checkout@v4` and `ref: v0.5.2` name tags, and a tag can be moved: the code it then points at
 runs on the runner with the job's token and workspace. A 40-hex commit id cannot be moved. Each one

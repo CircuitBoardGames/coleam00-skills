@@ -1,4 +1,4 @@
-"""ClaudeCode#3118 (deepsec): the CI log shows this job's own processes by name, not every process on the host.
+"""deepsec: the CI log shows this job's own processes by name, not every process on the host.
 
 The runner is a host executor on a machine other users work on, and a job's log can be read by the
 author of the PR that ran it. The step that looks for processes a test left behind ran
