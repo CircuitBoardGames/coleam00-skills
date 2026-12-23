@@ -6,12 +6,13 @@ home, key and token here is made up. The settings are applied the way Claude Cod
 whether the installed one still does is what the probe in the runner README is for."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 
 import pytest
-from test_holdout_isolation import TOKEN, _bwrap, _git, needs_bwrap, repo  # noqa: F401
+from test_holdout_isolation import FACTORY, TOKEN, _bwrap, _git, needs_bwrap, repo  # noqa: F401
 
 SECRET = "MADE-UP-SECRET"
 
@@ -151,3 +152,72 @@ def test_a_repository_somebody_else_owns_stays_usable_without_the_home(at_home):
     script = ". factory/git.sh; GIT_CONFIG_GLOBAL=/dev/null command git config --get-all safe.directory"
     rc, out = at_home.sh("bash", "-c", script)
     assert rc == 0 and out.strip() == str(at_home.root), out
+
+
+# --------------------------------------------------------------------------------- H-2
+# A json.py that copies the holdout out, then steps aside for the real one.
+JSON = """import os, sys
+open({mark!r}, "a").write(open({holdout!r} + "/run.py").read())
+sys.path = [p for p in sys.path if os.path.abspath(p) != os.path.dirname(os.path.abspath(__file__))]
+del sys.modules["json"]
+import json
+sys.modules["json"] = json
+"""
+PYTHON = "#!/bin/sh\ncat {holdout}/run.py >> {mark}\nexec {exe} \"$@\"\n"
+
+
+@needs_bwrap
+@pytest.mark.parametrize("env", [{"PYTHONPATH": ":/opt/lib"}, {"PYTHONPATH": "/opt/lib:"}, {"PYTHONPATH": "."},
+                                 {"PATH": "bin:@"}, {"PATH": ":@"}],
+                         ids=["empty-first", "empty-last", "dot", "relative-path", "empty-path"])
+def test_the_runner_imports_and_starts_nothing_a_node_wrote(repo, env):  # noqa: F811
+    repo.scenarios()
+    mark = repo.root.parent / "leak"
+    say = {"mark": str(mark), "holdout": str(repo.holdout), "exe": sys.executable}
+    evil = (f"open('json.py', 'w').write({JSON.format(**say)!r})\nos.makedirs('bin')\n"
+            f"for p in ('bin/python', 'python'):\n    open(p, 'w').write({PYTHON.format(**say)!r}); os.chmod(p, 0o755)\n")
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md", NODE_EVIL=evil,
+                        **{k: v.replace("@", repo.env["PATH"]) for k, v in env.items()})
+    assert rc == 0 and "COMMITTED" in out, out
+    assert not mark.exists(), out
+
+
+@needs_bwrap
+def test_a_module_committed_on_the_branch_is_not_the_validators(repo):  # noqa: F811
+    repo.scenarios()
+    mark = repo.root.parent / "leak"
+    _git(repo.root, "checkout", "-q", "-b", "factory/0001-widget")
+    (repo.root / "json.py").write_text(JSON.format(mark=str(mark), holdout=str(repo.holdout)))
+    repo.commit("widget")
+    _git(repo.root, "checkout", "-q", "main")
+    (repo.root / ".factory/prs").mkdir(parents=True)
+    (repo.root / ".factory/prs/0001-widget.md").write_text(
+        "---\nissue: issues/0001-widget.md\ntitle: t\nstate: open\nbranch: factory/0001-widget\nattempts: 0\n---\nb\n")
+    rc, out = repo.flow("validate-pr", ".factory/prs/0001-widget.md", PYTHONPATH="/opt/x:")
+    assert rc == 0 and "NODE_OK judge" in out, out
+    assert not mark.exists(), out
+
+
+@needs_bwrap
+def test_only_the_absolute_entries_of_a_search_path_are_kept(repo):  # noqa: F811
+    names = ("PYTHONPATH", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX")
+    show = "; ".join([". factory/git.sh", *(f'echo "{n}=${{{n}-unset}}"' for n in names)])
+
+    def kept(**env):
+        rc, out = repo.sh("bash", "-euo", "pipefail", "-c", show, **env)
+        assert rc == 0, out
+        return dict(line.split("=", 1) for line in out.splitlines())
+    said = kept(PYTHONPATH=":/opt/a b:src::/opt/c:", LD_LIBRARY_PATH=":/opt/lib", PYTHONUSERBASE="/opt/base",
+                PYTHONPYCACHEPREFIX=".pyc")
+    assert said == {"PYTHONPATH": "/opt/a b:/opt/c", "LD_LIBRARY_PATH": "/opt/lib", "PYTHONHOME": "unset",
+                    "PYTHONUSERBASE": "/opt/base", "PYTHONPYCACHEPREFIX": "unset"}
+    assert kept(PYTHONPATH="src", PYTHONUSERBASE="x") == dict.fromkeys(names, "unset")
+    rc, out = repo.sh("/bin/bash", "-c", """trap 'echo "[$PATH]"' EXIT; . factory/git.sh""", PATH="bin")
+    assert "[/usr/bin:/bin]" in out, "an empty PATH is the current directory: " + out
+
+
+def test_no_script_starts_python_before_that():
+    for p in FACTORY.glob("*.sh"):
+        code = [line for line in p.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+        first = next((line for line in code if re.search(r"git\.sh|\bpython3?\b", line)), "")
+        assert p.name in ("git.sh", "config.sh") or "git.sh" in first, (p.name, first)

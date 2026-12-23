@@ -273,7 +273,9 @@ does not take it back.
 - **Merged code runs with your rights**: `deploy.sh`, and the runner's own `python -c`, which
   imports from the repository root. The gate and the judge stand before that. No sandbox does.
 - **Environment variables** reach the nodes' shells, though not the gate. Do not export a secret
-  into the shell or cron entry that starts the factory.
+  into the shell or cron entry that starts the factory. Of `PATH`, `PYTHONPATH` and
+  `LD_LIBRARY_PATH` only the absolute entries are kept, because a relative or empty one means the
+  tree a node wrote. If your gate needs `PYTHONPATH=src`, set it in `harness/ci.py`.
 - **A build cache in `FACTORY_SANDBOX_WRITE` is the real one for a node's shell.** What a node puts
   there, your own builds use later.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.

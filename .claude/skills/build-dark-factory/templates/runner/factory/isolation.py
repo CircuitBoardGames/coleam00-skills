@@ -594,8 +594,9 @@ def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
     mark = f"factory/.jail-{own.name}"
     want = {"hidden": [*map(str, hidden()), *yours], "mark": str(ROOT / mark),
             "offline": not network and sys.platform != "darwin"}
-    # Through the longer way in, which has every part of the shorter one.
-    p = subprocess.run(beside_the_app([*prefix_for_app, "python", "-c", PROBE, json.dumps(want)]),
+    # Through the longer way in, which has every part of the shorter one. `-I`, or it would import
+    # the tree's own json.py, and the tree could answer for the jail.
+    p = subprocess.run(beside_the_app([*prefix_for_app, "python", "-I", "-c", PROBE, json.dumps(want)]),
                        cwd=tree, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if p.returncode != 0 or "JAIL_OK" not in p.stdout:
         raise Refused(f"the jail does not work here, so nothing was run: "
