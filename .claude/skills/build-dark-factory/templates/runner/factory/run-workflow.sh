@@ -644,13 +644,18 @@ case "$WORKFLOW" in
       log "REBASE_NOT_NEEDED $CHECKOUT already contains $BASE"
     else
       log "REBASE_REQUIRED $CHECKOUT is behind $BASE - rebasing before validation"
-      if git rebase "$BASE" "$BRANCH" >/dev/null 2>&1; then
-        git checkout -q - 2>/dev/null || git checkout -q main 2>/dev/null || true
+      # In a worktree, never in this checkout. A rebase puts the branch's files where it runs, so
+      # here $ROOT/factory would for that moment be the branch's, not judged yet, and the next
+      # line of this script would run it.
+      prepare_worktree_path "$WT"
+      git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
+      if git -C "$WT" rebase "$BASE" >/dev/null 2>&1; then
         log "REBASED $BRANCH onto $BASE; everything below judges the rebased tree"
         [ "$GH" -eq 1 ] && { git push -q --force-with-lease origin "$BRANCH" || log "REBASE_PUSH_FAILED (validating locally)"; }
         CHECKOUT="$BRANCH"
       else
-        git rebase --abort >/dev/null 2>&1 || true
+        git -C "$WT" rebase --abort >/dev/null 2>&1 || true
+        prepare_worktree_path "$WT"
         escalate "$BRANCH conflicts with $BASE and cannot be rebased automatically. A human has to resolve the conflict; the factory will not guess at a merge."
       fi
     fi

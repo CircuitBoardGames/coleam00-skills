@@ -301,6 +301,7 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
 
     The key names are Claude Code's own: code.claude.com/docs/en/settings-reference.
     """
+    holdout_dir()                  # refuses when it is not set; hidden() would just leave it out
     for project in dict.fromkeys((cwd / ".claude/settings.json", ROOT / ".claude/settings.json")):
         check_project_settings(project)
     if (cwd / ".git").is_file():
@@ -604,7 +605,7 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[:1] == ["gate"] and len(argv) > 3 and argv[2] == "--":
             return gate(Path(os.path.realpath(argv[1])), argv[3:])
-    except Refused as e:
+    except (Refused, OSError) as e:            # a full disk is no more a pass than a leak is
         print(f"HOLDOUT_REFUSED: {e}")
         if argv[0] == "gate":
             print("GATE_FAILED: isolation")

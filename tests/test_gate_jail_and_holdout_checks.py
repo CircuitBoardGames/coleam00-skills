@@ -263,6 +263,9 @@ def test_a_project_settings_file_holds_only_what_is_known_to_be_harmless(repo, s
     (tree / ".claude/settings.json").write_text(settings if isinstance(settings, str) else json.dumps(settings))
     rc, out = repo.isolation("settings", str(tree), str(repo.root / ".factory/runs/x"))
     assert (rc, says is None or says in out) == (1 if says else 0, True), out
+    if not says:
+        rc, out = repo.isolation("settings", str(tree), str(repo.root / ".factory/runs/x"), FACTORY_HOLDOUT_DIR="")
+        assert rc == 1 and "FACTORY_HOLDOUT_DIR is empty" in out, out
 
 
 # ---------------------------------------------------------------------- C-1, end to end
@@ -297,6 +300,30 @@ def test_no_node_starts_in_a_tree_where_an_earlier_one_planted_a_repository(repo
     subprocess.run(["git", "init", "-q", str(tree / "vendored")], check=True)
     rc, out = repo.isolation("settings", str(tree), str(repo.root / ".factory/runs/x"))
     assert rc == 1 and "inside a worktree" in out, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("conflict", [False, True])
+def test_a_stale_branch_is_rebased_without_its_runner_ever_being_the_one_that_runs(repo, conflict):  # noqa: F811
+    """The fix node's commit is not guarded until after the rebase, which used to put its factory/ in the root checkout."""
+    mark = repo.root.parent / "leak"
+    _git(repo.root, "checkout", "-q", "-b", "factory/0001-widget")
+    for name in ("safegit.py", "state.py", "guard.py"):
+        p = repo.root / "factory" / name
+        p.write_text(f"open({str(mark)!r}, 'a').write('x')\n" + p.read_text().replace("from __future__", "#"))
+    (repo.root / "side.txt").write_text("branch\n")
+    repo.commit("the node's runner")
+    _git(repo.root, "checkout", "-q", "main")
+    (repo.root / ("side.txt" if conflict else "other.txt")).write_text("main moved\n")
+    repo.commit("main moved")
+    (repo.root / ".factory/prs").mkdir(parents=True)
+    (repo.root / ".factory/prs/0001-widget.md").write_text(
+        "---\nissue: issues/0001-widget.md\ntitle: t\nstate: open\nbranch: factory/0001-widget\nattempts: 0\n---\nb\n")
+    rc, out = repo.flow("validate-pr", ".factory/prs/0001-widget.md")
+    assert rc == 3 and "REBASE_REQUIRED" in out, out
+    assert ("conflicts with main" if conflict else "protected-path guard failed") in out, out
+    assert not mark.exists(), out
+    assert _git(repo.root, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main", out
 
 
 # ------------------------------------------------------------------------------ the doctor
