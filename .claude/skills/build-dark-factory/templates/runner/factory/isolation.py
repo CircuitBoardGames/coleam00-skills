@@ -183,8 +183,10 @@ def runs_outside() -> list[tuple[str, str, bool]]:
             for o in dict.fromkeys(config[::2]) if o.startswith("file:")]
     said += [item.partition("\n")[2] for item in config[1::2]
              if re.match(r"credential\..*helper\n|core\.(sshcommand|askpass)\n", item)]
-    out += [("a command that names", os.path.expanduser(p), False) for text in said
-            for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", os.path.expandvars(text))]
+    # HOME and nothing else is filled in: a wrapper's $PWD is wherever this node happens to start.
+    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", "\n".join(said))
+    out += [("a command that names", os.path.expanduser(p), False)
+            for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", text)]
     return out
 
 

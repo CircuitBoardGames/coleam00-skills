@@ -293,6 +293,13 @@ def _wrapper(r):
     return {"FACTORY_AGENT": str(r.home / "wrap")}
 
 
+def _wrapper_as_people_write_them(r):
+    """Its $PWD is the run directory for the review node, which every node can write."""
+    (r.home / "wrap").write_text(f'#!/bin/sh\n# not {r.home}/w/claude any more\necho "$PWD $TMPDIR" >/dev/null\nexec {r.agent} "$@"\n')
+    (r.home / "wrap").chmod(0o755)
+    return {"FACTORY_AGENT": str(r.home / "wrap"), "PWD": str(r.root / ".factory/runs/x"), "TMPDIR": f"/tmp/claude-{os.getuid()}"}
+
+
 def _agent(r):
     shutil.copy(r.agent, r.home / "w/claude")
     return {"FACTORY_AGENT": str(r.home / "w/claude")}
@@ -322,7 +329,7 @@ def _include(r):
     ({"PATH": "@/repo/.worktrees/i1/bin:$", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
     ({"PYTHONPATH": "@/t/claude-!/lib", "TMPDIR": "@/t", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
     ({"PATH": "/tmp/claude-!/bin:$", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
-    ({"PATH": "@/w-beside:$"}, None)])
+    ({"PATH": "@/w-beside:$"}, None), (_wrapper_as_people_write_them, None)])
 def test_nothing_the_runner_runs_or_loads_may_lie_where_a_node_can_write(at_home, arrange, says):
     r = at_home
     for d in ("w/bin", "w/lib", ".local", "cfg/plugins", "t", "w-beside"):
