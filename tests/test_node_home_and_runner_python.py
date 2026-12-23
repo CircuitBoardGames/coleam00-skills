@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 import pytest
-from test_holdout_isolation import FACTORY, TOKEN, _bwrap, _git, needs_bwrap, repo  # noqa: F401
+from test_holdout_isolation import FACTORY, HARNESS, TOKEN, _bwrap, _git, needs_bwrap, repo  # noqa: F401
 
 SECRET = "MADE-UP-SECRET"
 
@@ -282,3 +282,25 @@ def test_two_gates_at_once_do_not_read_each_others_verdict(repo):  # noqa: F811
     assert said["good"] == ("HOLDOUT_PASSED scenarios=1 assertions=2\n", 0), said
     assert said["bad"][1] == 1 and "HOLDOUT_FAILED scenarios=1 assertions=2 failures=1 exit=1" in said["bad"][0], said
     assert "HOLDOUT_" in (repo.holdout / "last-run.log").read_text()
+
+
+# --------------------------------------------------------------------------------- L-1
+@needs_bwrap
+@pytest.mark.parametrize("header", ["", '"""new header"""\n'], ids=["byte-for-byte", "new-header"])
+def test_a_history_that_cannot_be_read_is_not_one_that_was_compared(repo, header):  # noqa: F811
+    old = (HARNESS / "holdout/run.py").read_text(encoding="utf-8")
+    (repo.root / ".factory/holdout").mkdir(parents=True)
+    (repo.root / ".factory/holdout/run.py").write_text(old)
+    repo.commit("tracked holdout", "-f")
+    _git(repo.root, "rm", "-rq", ".factory/holdout")
+    _git(repo.root, "commit", "-q", "-m", "moved out")
+    _git(repo.root, "config", "uploadpack.allowFilter", "true")
+    partial = repo.root.parent / "partial"
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", f"file://{repo.root}", str(partial)], check=True)
+    repo.root = partial
+    repo.scenarios(header + old)
+    rc, out = repo.isolation("check", "main")
+    assert rc == 1 and "cannot be read" in out and "were compared" not in out, out
+    _git(partial, "fetch", "-q", "--refetch", "--no-filter")       # what the message says to do
+    rc, out = repo.isolation("check", "main")
+    assert rc == 1 and ("still mostly" if header else "byte for byte") in out, out

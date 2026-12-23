@@ -49,6 +49,11 @@ MOVE = ("Move it: put the scenarios in a directory outside this repository and i
         "tracked copy, and REWRITE the scenarios, because git history still holds the old "
         "ones. Steps: 'Moving an existing holdout' in the runner README")
 
+# A failed read is not "nothing there". The jail has no network, so git cannot fetch it either.
+UNREADABLE = ("some of this repository's git history cannot be read, so the holdout cannot be compared "
+              "with it. A partial clone (`--filter`) leaves such files on the remote: get them with "
+              "`git fetch --refetch --no-filter`")
+
 git = safegit.run
 
 
@@ -120,17 +125,20 @@ def past_holdouts(names: set[str]) -> tuple[int, list[str]]:
             blobs[blob] = blobs.get(blob, False) or path.startswith(LEGACY + "/")
     if not blobs:
         return 0, []
-    raw = git("cat-file", "--batch", input="".join(b + "\n" for b in blobs).encode()).stdout
-    texts, at = [], 0
+    p = git("cat-file", "--batch", input="".join(b + "\n" for b in blobs).encode())
+    raw, texts, at = p.stdout, [], 0
+    if p.returncode != 0:
+        raise Refused(UNREADABLE)
     while at < len(raw):
         end = raw.index(b"\n", at)
         head = raw[at:end].split()
         at = end + 1
-        if head[-1] != b"missing":
-            size = int(head[2])
-            if head[1] == b"blob":
-                texts.append(raw[at:at + size].decode("utf-8", "replace"))
-            at += size + 1
+        if head[-1] == b"missing":
+            raise Refused(UNREADABLE)
+        size = int(head[2])
+        if head[1] == b"blob":
+            texts.append(raw[at:at + size].decode("utf-8", "replace"))
+        at += size + 1
     return sum(blobs.values()), texts
 
 
@@ -255,10 +263,13 @@ def check(base: str | None) -> None:
         for p in files:
             blob = git_or_refuse("hash-object", "--no-filters", "--stdin",
                                  input=p.read_bytes()).decode().strip()
-            if git("cat-file", "-e", blob).returncode == 0:
+            there = git("cat-file", "-e", blob).returncode
+            if there == 0:
                 raise Refused(f"{p} is byte for byte in this repository's git history, so a "
                               f"node can print it with `git show`. Rewrite the scenario; "
                               f"moving it was not enough")
+            if there != 1:
+                raise Refused(UNREADABLE)
 
     versions, old = past_holdouts({p.name for p in files})
     same = barely_changed(files, old, base or "HEAD") if old else []
