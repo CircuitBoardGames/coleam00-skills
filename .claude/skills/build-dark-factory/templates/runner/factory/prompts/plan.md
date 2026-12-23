@@ -46,7 +46,7 @@ human who is not there. State the measurement as the implement node's first task
 
 **The implement node has** `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash(python -c:*)` for
 measurement, and `Bash({{quick}})`. It has no `git`, no `gh`, and no
-other shell. A task that needs anything else does not fail loudly: the node asks for
+other shell, and what it does run has no network and can write only the worktree. A task that needs anything else does not fail loudly: the node asks for
 approval, nobody answers, and it stops having changed nothing. A whole lap was lost that
 way - write no task the next node cannot perform.
 

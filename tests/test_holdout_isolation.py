@@ -309,6 +309,14 @@ def test_gate_code_cannot_reach_the_holdout_and_the_runner_still_runs_it(repo):
 
 
 @needs_bwrap
+def test_the_gate_run_by_hand_on_the_root_checkout_keeps_the_runner_read_only(repo):
+    repo.scenarios()
+    (repo.root / "harness/ci.py").write_text(repo.attack())
+    rc, out = repo.isolation("gate", ".", "--", sys.executable, "harness/ci.py")
+    assert rc == 0 and "BLOCKED runner" in out and "BLOCKED holdout" in out, out
+
+
+@needs_bwrap
 def test_the_app_under_the_holdout_cannot_read_it(repo):
     """The shipped holdout runner and driver against a server that tries to. `last-run.log` is the holdout's side."""
     shutil.copy(HARNESS / "appproc.py", repo.root / "harness/appproc.py")

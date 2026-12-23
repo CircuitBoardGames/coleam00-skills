@@ -19,7 +19,7 @@ factory shells out to a command and reads the exit code. That is the whole inter
 
 | Agent | Headless invocation | Worth knowing |
 |---|---|---|
-| **Claude Code** | `claude -p "..." --output-format json` | `--allowedTools`, `--disallowedTools`, `--permission-mode`, and `--max-budget-usd` as a hard per-invocation spend cap. There is **no** `--max-turns`; see the warning below. |
+| **Claude Code** | `claude -p "..." --output-format json` | `--allowedTools`, `--disallowedTools`, `--permission-mode`, and `--max-budget-usd` as a hard per-invocation spend cap. `--settings` turns on its sandbox, which is what hides the holdout: another agent needs its own. There is **no** `--max-turns`; see the warning below. |
 | **Claude Agent SDK** | Python `claude-agent-sdk`, TS `@anthropic-ai/claude-agent-sdk` | In-process instead of shelling out. Better when you want to inspect or interject mid-run. |
 | **Codex** | `codex exec --sandbox workspace-write --ask-for-approval never` | Sandbox modes are the thing to get right. |
 | **Cline** | `cline schedule create ... --cron "0 2 * * *"` | Ships **native cron**, so part of the dispatcher is built for you. |

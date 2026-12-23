@@ -211,12 +211,15 @@ def jail(tree: Path) -> list[str]:
     leaves open is written down in the runner README.
     """
     hide = [p for p in hidden() if p.exists()]
+    # Not writable even when `tree` is the root checkout, as it is when a human runs the gate
+    # by hand: what these hold is run outside the jail afterwards.
+    keep = [p for p in (tree / ".git", ROOT / "factory") if p.exists()]
     if sys.platform == "darwin":
         def sub(paths):
             return " ".join(f"(subpath {json.dumps(os.path.realpath(p))})" for p in paths)
         writable = [tree, *extra_writable(), "/tmp", "/var/folders", "/dev"]
         rules = (f"(version 1)(allow default)(deny file-write*)(allow file-write* {sub(writable)})"
-                 f"(deny file-write* (literal {json.dumps(os.path.realpath(tree / '.git'))}))")
+                 f"(deny file-write* {sub(keep)})")
         if hide:
             rules += f"(deny file-read* file-write* {sub(hide)})"
         return ["sandbox-exec", "-p", rules]
@@ -233,10 +236,10 @@ def jail(tree: Path) -> list[str]:
     if os.path.isdir(runtime):
         argv += ["--tmpfs", runtime]
     argv += ["--ro-bind", str(ROOT), str(ROOT), "--bind", str(tree), str(tree)]
-    if (tree / ".git").exists():
-        argv += ["--ro-bind", str(tree / ".git"), str(tree / ".git")]
     for w in extra_writable():
         argv += ["--bind", str(w), str(w)]
+    for p in keep:
+        argv += ["--ro-bind", str(p), str(p)]
     for p in hide:                               # last, so nothing above uncovers it
         real = os.path.realpath(p)
         argv += ["--tmpfs", real] if os.path.isdir(real) else ["--ro-bind", "/dev/null", real]
