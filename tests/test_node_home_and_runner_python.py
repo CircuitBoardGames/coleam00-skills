@@ -295,13 +295,14 @@ def test_two_gates_at_once_do_not_read_each_others_verdict(repo):  # noqa: F811
 
 # --------------------------------------------------------------------------------- L-1
 @needs_bwrap
-@pytest.mark.parametrize("header", ["", '"""new header"""\n'], ids=["byte-for-byte", "new-header"])
-def test_a_history_that_cannot_be_read_is_not_one_that_was_compared(repo, header):  # noqa: F811
+@pytest.mark.parametrize("was, header", [("old/checks.py", ""), (".factory/holdout/run.py", '"""new header"""\n')],
+                         ids=["byte-for-byte", "new-header"])
+def test_a_history_that_cannot_be_read_is_not_one_that_was_compared(repo, was, header):  # noqa: F811
     old = (HARNESS / "holdout/run.py").read_text(encoding="utf-8")
-    (repo.root / ".factory/holdout").mkdir(parents=True)
-    (repo.root / ".factory/holdout/run.py").write_text(old)
+    (repo.root / was).parent.mkdir(parents=True)
+    (repo.root / was).write_text(old)
     repo.commit("tracked holdout", "-f")
-    _git(repo.root, "rm", "-rq", ".factory/holdout")
+    _git(repo.root, "rm", "-q", was)
     _git(repo.root, "commit", "-q", "-m", "moved out")
     _git(repo.root, "config", "uploadpack.allowFilter", "true")
     partial = repo.root.parent / "partial"
@@ -388,6 +389,8 @@ BROKEN = """#!{exe} -I
 import os, sys
 a, how = sys.argv[1:], {how!r}
 if "/run/factory/bin" in a:
+    if how == "runs nothing":
+        sys.exit(0)
     if how == "jails nothing":
         os.environ["PATH"] = os.environ["PATH"].replace("/run/factory/bin:", "")
         at = a.index("--") + 1
@@ -403,7 +406,7 @@ os.execv({bwrap!r}, [{bwrap!r}, *a])
 @needs_bwrap
 @pytest.mark.parametrize("forged", [False, True], ids=["", "and-the-tree-says-it-is-fine"])
 @pytest.mark.parametrize("how, says", [
-    ("jails nothing", "does not hide"), ("shows the holdout", "does not hide"), ("shows a transcript", "does not hide"),
+    ("runs nothing", "does not work here"), ("jails nothing", "does not hide"), ("shows the holdout", "does not hide"), ("shows a transcript", "does not hide"),
     ("can write factory/", "the jail can write"), ("nothing is wrong", None)])
 def test_the_gate_runs_nothing_in_a_jail_that_does_not_hold(repo, how, says, forged):  # noqa: F811
     repo.scenarios()
