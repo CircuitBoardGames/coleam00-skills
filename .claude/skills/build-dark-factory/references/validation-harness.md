@@ -227,6 +227,9 @@ shipped runner accepts nothing else, because the weaker places were tried:
 | a sibling repo | its history, which nothing hides |
 | outside version control, read-denied to every node and hidden from the gate | the runner |
 
+The gate that runs the builder's tests sees no credential, no environment and no network of yours
+either, unless `factory/config.sh` names it: a harness that needs a service starts it itself.
+
 The cost is that they are invisible, so they rot silently and nothing backs them up. A holdout
 nobody updates stops covering new behaviour without ever announcing that it stopped. Put a
 review of it, and a backup, on somebody's calendar.

@@ -224,7 +224,8 @@ that produced the PR; commit messages beyond their plain title.
 `FACTORY_HOLDOUT_DIR`, and a workflow refuses to start when that path is inside the repo or
 tracked. Every node runs in a sandbox that denies reads of it. Only the runner reads it, after
 the gate, and only counts reach the gate log. Code a node wrote never runs where the holdout
-can be read: not in a node, not in the gate, not as the app the holdout drives. Do not look
+can be read: not in a node, not in the gate, not as the app the holdout drives, not by way of
+the runner's git. A worktree with a git repository inside it ends the lap. Do not look
 for it, and do not copy a scenario into this repository.
 
 **Cross-workflow state travels only through labels and comments.** No shared

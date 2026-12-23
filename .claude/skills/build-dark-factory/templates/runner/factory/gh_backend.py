@@ -63,9 +63,9 @@ import re
 import subprocess
 import sys
 
-import safegit
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "factory"))
+import safegit  # noqa: E402
 
 # The six labels Cole created, plus the three the move showed were missing. Every one of
 # them is a state the file backend could already express; none is a new concept.

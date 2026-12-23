@@ -916,7 +916,8 @@ def _holdout_dir(root: Path) -> Path | None:
         m = re.search(r'^FACTORY_HOLDOUT_DIR="(?:\$\{FACTORY_HOLDOUT_DIR:-)?(.*?)\}?"\s*$',
                       read(cfg), re.M) if cfg.is_file() else None
         value = m.group(1) if m else ".factory/holdout"
-        value = re.sub(r'\$\(basename "\$\(git rev-parse --show-toplevel[^)]*\)"\)',
+        value = re.sub(r'\$\(basename "\$\((?:git rev-parse --show-toplevel[^)]*'
+                       r'|cd "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/\.\." && pwd -P)\)"\)',
                        lambda _: root.name, value)
         value = re.sub(r"\$\{?HOME\}?", lambda _: os.path.expanduser("~"), value)
     if "$" in value or "`" in value:
@@ -929,7 +930,7 @@ def _scenarios(d: Path | None) -> list[Path]:
     if d is None or not d.is_dir():
         return []
     return [p for p in d.rglob("*") if p.is_file() and p.name != "appproc.py"
-            and p.suffix in {".py", ".js", ".ts", ".sh"}]
+            and ".gate" not in p.relative_to(d).parts and p.suffix in {".py", ".js", ".ts", ".sh"}]
 
 
 def check_scaffold_edited(root: Path, rep: Report) -> None:

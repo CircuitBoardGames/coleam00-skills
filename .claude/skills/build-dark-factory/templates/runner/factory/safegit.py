@@ -72,7 +72,7 @@ def _clean_env() -> dict:
             "GIT_CONFIG_VALUE_", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith(keep)}
     # git.sh exports the overrides, so this counts how many entries were there before them.
-    env["GIT_CONFIG_COUNT"] = os.environ.get("FACTORY_GIT_BASE") or \
+    env["GIT_CONFIG_COUNT"] = os.environ.get("SAFEGIT_BASE") or \
         os.environ.get("GIT_CONFIG_COUNT") or "0"
     return {**env, "PATH": safe_path(), "LC_ALL": "C", "GIT_PAGER": "cat", "GIT_EDITOR": "true",
             "GIT_SEQUENCE_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"}
@@ -238,7 +238,7 @@ def main(argv: list[str]) -> int:
         if argv == ["env"]:
             env = _with(_clean_env(), overrides(_config(*_where(ROOT))))
             base = _clean_env()["GIT_CONFIG_COUNT"]
-            print(f"export FACTORY_GIT_BASE={shlex.quote(base)}")
+            print(f"export SAFEGIT_BASE={shlex.quote(base)}")
             for k, v in env.items():
                 if k.startswith("GIT_CONFIG_") or k in ("GIT_PAGER", "GIT_EDITOR",
                                                         "GIT_TERMINAL_PROMPT"):

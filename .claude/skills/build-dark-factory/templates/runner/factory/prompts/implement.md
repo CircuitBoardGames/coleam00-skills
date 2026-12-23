@@ -33,7 +33,9 @@ in order, running each task's validation command as you go.
    I was in here". The plan's non-goals section is binding.
 5. **Never commit a binary asset**, including a placeholder. Art is text or code
    (<THE-INVARIANT-THAT-FORBIDS-IT>, <THE-OUT-OF-SCOPE-ENTRY>).
-6. **Stay under 500 changed lines.** Over the cap, stop and report - the work needs
+6. **Never create a git repository or a submodule** in the worktree, not even for a test: use a
+   temporary directory. The runner refuses a worktree that holds one, and the work is lost.
+7. **Stay under 500 changed lines.** Over the cap, stop and report - the work needs
    splitting, and something nobody could review even in principle is not shippable here.
 
 ## The determinism contract

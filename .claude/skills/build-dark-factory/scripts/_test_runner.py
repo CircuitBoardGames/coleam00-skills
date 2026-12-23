@@ -286,6 +286,7 @@ print("GATE_OK mode=full", flush=True)
     # the runner just rendered, then runs whatever that test scripted for that node.
     f.write("factory/stub-agent.sh", """#!/usr/bin/env bash
 # Stands in for the coding agent. Deterministic, free, and scriptable per node.
+[ "$1" = --version ] && { echo "2.1.357 (Claude Code)"; exit 0; }
 # Fixtures and run directories are the root checkout's; a node's cwd is not always that.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 P="$(ls -t "$ROOT"/.factory/runs/*/nodes/*.prompt.md 2>/dev/null | head -1)"

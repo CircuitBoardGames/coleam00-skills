@@ -71,8 +71,9 @@ def safe_path() -> str:
 
 
 def visible(path: str, mounts: list[Mount]) -> bool:
-    """Is `path`, and what it links to, there in the jail?"""
-    shown = [*SYSTEM, *(dest for mode, _, dest in mounts if mode != "tmpfs")]
+    """Is `path`, and what it links to, there in the jail? Its home and /tmp start empty."""
+    shown = [*SYSTEM, *(dest for mode, _, dest in mounts
+                        if mode != "tmpfs" and dest not in (home(), "/tmp"))]
     return all(any(within(p, s) for s in shown) for p in (path, os.path.realpath(path)))
 
 

@@ -126,8 +126,8 @@ def literals(text: str) -> set[str]:
 def units(p: Path) -> list[tuple[int, str, bool]]:
     """(line, text, compare its lines?) of each part: a function or a table, else the file.
 
-    Every holdout made from the template has its imports, `expect` and `main`, and a rewritten
-    one may keep its scenarios' names, so of `main` and the tables only the values count.
+    Every holdout made from the template has its imports, `expect` and `main`, so those are left
+    out. A rewritten one may keep its scenarios' names, so of a table only the values count.
     """
     text = p.read_text(encoding="utf-8", errors="replace")
     try:
@@ -136,11 +136,10 @@ def units(p: Path) -> list[tuple[int, str, bool]]:
         body = []
     defs = [n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and n.name not in ("main", "expect")]
-    rest = [n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign))
-            or getattr(n, "name", "") == "main"]
-    if not defs and not any(isinstance(n, ast.FunctionDef) for n in rest):
+    if not defs:
         return [(1, text, True)]
-    return [(n.lineno, ast.get_source_segment(text, n) or "", n in defs) for n in defs + rest]
+    tables = [n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign))]
+    return [(n.lineno, ast.get_source_segment(text, n) or "", n in defs) for n in defs + tables]
 
 
 def barely_changed(files: list[Path], old: list[str], base: str) -> list[str]:

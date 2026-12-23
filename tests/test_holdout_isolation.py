@@ -348,7 +348,7 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 """)
     (repo.root / "harness/harness.config.json").write_text(json.dumps(
-        {"driver": "http", "http": {"start": f"{sys.executable} app.py {{port}}", "health_path": "/"}}))
+        {"driver": "http", "http": {"start": "python app.py {port}", "health_path": "/"}}))
     repo.commit("app")
     shipped = (HARNESS / "holdout/run.py").read_text(encoding="utf-8")
     head = shipped.split("def scenario_round_trip", 1)[0]

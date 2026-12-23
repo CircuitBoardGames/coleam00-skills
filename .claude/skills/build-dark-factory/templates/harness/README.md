@@ -124,6 +124,13 @@ Out of the box, against a small HTTP service, that produces `STATIC_OK`,
 and `HOLDOUT_PASSED` from the second command. **Every assertion in it is a worked example and all of
 them should be deleted.**
 
+The second command is what the runner does, and it is stricter than the first: the gate runs on a
+copy of what git would commit, sees no home, environment or network of yours, and the copy is
+deleted afterwards. A tool or a variable that is there in the first and missing in the second is
+one to name in `factory/config.sh`: `FACTORY_GATE_READ`, `FACTORY_GATE_ENV`,
+`FACTORY_GATE_NETWORK`. Files the harness writes, such as screenshots, do not survive it, so print
+what you want to keep.
+
 ## What to write, in order
 
 **1. `e2e.py` - one journey, the most valuable one.** The answer to interview R1.1.

@@ -61,9 +61,11 @@ def _argv(cmd: str) -> list[str]:
     Without the resolve, a Windows `.cmd` shim (npm, npx, yarn, pnpm) fails as
     "the system cannot find the file specified" - which reads as "not installed"
     for a tool that is on PATH and works in any terminal.
+
+    Not when there is a jail: PATH leads somewhere else in there, and the jail looks it up.
     """
     parts = shlex.split(cmd, posix=False)
-    if parts:
+    if parts and not JAIL:
         found = shutil.which(parts[0])
         if found:
             parts[0] = found

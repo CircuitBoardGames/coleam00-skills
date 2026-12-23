@@ -31,6 +31,8 @@ factory/
   state.py           the transition table. Refuses illegal transitions
   gh_backend.py      GitHub issues + labels as state, with read-back verification
   isolation.py       the holdout's wall: each node's sandbox, and the jail the gate runs in
+  jail.py            how that jail is built: from what goes in, not from what is hidden
+  safegit.py, git.sh every git command the runner runs, so that none starts a node's program
   tripwire.py        fails loudly if a builder artifact reached the validator
   cost.py            token instrumentation, on from run one
   node_failure.py    why a node failed: budget, denial, crash and refusal are different
@@ -140,17 +142,39 @@ some nodes not having seen it.
 **The holdout is outside the repo, and nothing a model wrote can read it.** A deny list on
 the Read tool was not enough: `python -c` read past it, `git show` printed the tracked copy,
 and a test the implement node wrote ran in the gate with your rights. `factory/isolation.py`
-builds three walls, and refuses to start a workflow on a holdout inside the repo or in git:
+builds four walls, and refuses to start a workflow on a holdout inside the repo or in git:
 
 | What runs a model's code | Where it runs |
 |---|---|
 | every node: `sort`, `prime`, `plan`, `implement`, `review`, `judge`, `fix` | Claude Code's sandbox, started by the one `node()` call: holdout unreadable, no unsandboxed retry, no network, writes only in its worktree and run directory |
-| the full gate, `$FACTORY_VALIDATE_CMD` | a jail (`bwrap`, or `sandbox-exec` on macOS) where the holdout does not exist and only the worktree is writable |
+| the full gate, `$FACTORY_VALIDATE_CMD` | a jail (`bwrap`, or `sandbox-exec` on macOS) holding the system, the Python that runs the factory, and a copy of what is committed. No holdout, no home, no `.git`, no environment of yours, no network but its own loopback. Everything it can write is deleted when it ends |
 | the app, while the holdout drives it | the same jail. The holdout itself runs outside it, started by the runner and nothing else |
+| the runner's own `git`, on trees the nodes wrote | `factory/safegit.py`: see below |
 
 A node loads the project's `CLAUDE.md` and skills, but not your user settings, no hooks and no
 MCP servers: all three can run a command outside the sandbox. A skill a prompt names has to be
-in the repo's `.claude/skills/`. The nodes need Claude Code 2.1.314 or later.
+in the repo's `.claude/skills/`. The nodes need Claude Code 2.1.314 or later, and the runner asks
+`FACTORY_AGENT` for its version, wrapper or not, and refuses to start without a clear answer. It
+also refuses a project `.claude/settings.json` with a key that could loosen the sandbox or name a
+program, such as `sandbox`, `env` or `apiKeyHelper`: keep those in `.claude/settings.local.json`,
+which nodes do not load.
+
+**The gate gets what you name, and a builder's test can read all of that.** A toolchain in your
+home or under `/opt` goes in `FACTORY_GATE_READ`, a variable in `FACTORY_GATE_ENV`, a build cache
+in `FACTORY_SANDBOX_WRITE`, of which the gate gets a throwaway copy. A gate that calls `git` finds
+no repository. `FACTORY_GATE_NETWORK=1` opens the network, and `config.sh` says what that gives
+away. The gate runs on a fresh checkout, so a project that installs packages needs one of the
+last two: a cache its package manager can use offline, or the network.
+
+**The runner's git runs nothing a tree tells it to.** Git executes programs that its configuration
+names, and a repository planted in a worktree brings a configuration: `git status` in the parent
+ran a node's `core.fsmonitor`, as you, outside every sandbox. So every git command in `factory/`
+goes through `safegit.py`. It refuses a worktree with a repository inside it, and a git
+configuration that includes a file of the repository. It switches off hooks, `fsmonitor`, filters,
+`textconv`, diff and merge drivers, pagers, signing and submodules. And it runs the command in a
+jail like the gate's; only `fetch` and `push` run outside, from the root checkout. The price: the
+runner does not use **Git LFS**, any other filter, or signed commits. A branch that adds a
+submodule is refused by `guard.py`.
 
 **See it hold on your machine before believing it**, with a control that must leak:
 
@@ -199,42 +223,58 @@ runner refuses to start on it. In this order:
 3. **`git rm -r .factory/holdout`**, commit, and delete what is left of the directory.
 4. **REWRITE the scenarios at the new path. Do not move them.** Git history still holds the old
    ones, every node can read history, and a pushed history is out of your hands even if you
-   rewrite it. Same intent, new inputs, new sequences, new expected values. The runner refuses a
-   file whose exact content is in history; it cannot recognise one you barely changed.
-5. **Copy `harness/appproc.py` next to `run.py`** and take the new header of
-   `templates/harness/holdout/run.py`: start the app only through `make_driver`. A holdout with
+   rewrite it. Same intent, new inputs, new sequences, new expected values. The runner compares
+   every scenario with what history holds and refuses one that is still mostly the same. It
+   compares text, so it cannot tell that you wrote the old test in new words: that is on you.
+5. **Copy `harness/appproc.py` next to `run.py`**, and give the scenarios you REWROTE in step 4
+   the new header of `templates/harness/holdout/run.py`. The header alone changes nothing: old
+   scenarios under it are the old scenarios. Start the app only through `make_driver`. A holdout with
    `driver: library` has to call the product through a command instead (`driver: cli`).
 6. **Take the new `harness/ci.py` and `harness/appproc.py`.** The gate no longer runs the
    holdout; the runner does, after it. A defect in `defects.json` that only the holdout caught
    now reads `ESCAPED`: give it an end-to-end assertion, or drop it.
 7. **Remove any `sandbox` block from `.claude/settings.json`**, and put what it allowed in
-   `FACTORY_NODE_DOMAINS` and `FACTORY_SANDBOX_WRITE`.
-8. **Delete old `.factory/runs/` and `.factory/findings/`**: their logs quote old scenarios.
-9. **Arrange a backup of the holdout.** Git was one, and is not any more.
-10. Run the probe above and one lap by hand, then `rm .factory/STOP`.
+   `FACTORY_NODE_DOMAINS` and `FACTORY_SANDBOX_WRITE`. The runner names any other key it refuses.
+8. **Say what your gate needs**, in the `FACTORY_GATE_` settings of `config.sh`. It used to see
+   your whole disk, your environment and the network. Run it by hand until it is green:
+   `. factory/config.sh; python factory/isolation.py gate . -- $FACTORY_VALIDATE_CMD`
+9. **Delete old `.factory/runs/` and `.factory/findings/`**: their logs quote old scenarios.
+10. **Arrange a backup of the holdout.** Git was one, and is not any more.
+11. Run the probe above and one lap by hand, then `rm .factory/STOP`.
+
+From then on every workflow logs `HOLDOUT_HISTORY`, because the old scenarios are still in git and
+every node can read them. Nothing here rewrites your history, and rewriting one that was pushed
+does not take it back.
 
 ## What the walls do not stop
 
 - **Claude Code's documentation says its sandbox "isn't a security boundary".** It stops a
   model that reaches for the answers. For a determined attacker, run the factory in a container
   or VM, or keep the holdout under a different user.
-- **The gate's network is open**, because the app under test may need its database. So code in
-  the gate can reach the internet, and anything on this machine that starts processes for you:
-  a Docker socket, `ssh localhost`. If you have those, the jail is as strong as they are.
-- **The app under the holdout sees the holdout's inputs**, and can send them out by that
-  network. It cannot leave them for a later node: `/tmp` in the jail is private, and the
-  worktree is cleaned before the judge reads it.
+- **What you name in a `FACTORY_GATE_` setting is given away**, to code no human has read. With
+  `FACTORY_GATE_NETWORK=1` that is the internet, your network, and every service on this machine
+  that asks for no password.
+- **The app under the holdout sees the holdout's inputs.** With the network closed it has nowhere
+  to take them: it runs on a copy, in a folder no node can read, deleted when the gate ends. With
+  the network open it can send them out, or store them where a later node finds them.
+- **The files of the system are readable in the gate**: `/usr`, and the parts of `/etc` that
+  `jail.py` lists. Do not keep a secret there.
 - **A node's network** is `FACTORY_NODE_DOMAINS`, empty by default, plus the model API the agent
   itself talks to. Hosts are matched by name only, so a broad host is a way out.
 - **Merged code runs with your rights**: `deploy.sh`, and the runner's own `python -c`, which
   imports from the repository root. The gate and the judge stand before that. No sandbox does.
-- **Environment variables** reach the nodes' shells and the gate. Do not export a secret into
-  the shell or cron entry that starts the factory.
+- **Environment variables** reach the nodes' shells, though not the gate. Do not export a secret
+  into the shell or cron entry that starts the factory.
+- **A build cache in `FACTORY_SANDBOX_WRITE` is the real one for a node's shell.** What a node puts
+  there, your own builds use later.
+- **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the `HOLDOUT_` lines in the gate log are the runner's own.** The others are printed by
   `harness/`, which the builder can edit. Keep `HOLDOUT_PASSED` in `FACTORY_REQUIRED_MARKERS`.
-- **The macOS jail has not been run on a Mac.** The gate tests it on every run and refuses if it
-  leaks. Native Windows has no sandbox: use WSL2.
+- **The macOS jail is weaker, and has not been run on a Mac.** `sandbox-exec` cannot give the gate
+  a loopback of its own, so with the network closed the gate still reaches every service on this
+  machine's `localhost`; and it hides your home and the holdout, not the rest of the disk. The
+  gate tests it on every run and refuses if it leaks. Native Windows has no sandbox: use WSL2.
 
 ## What is deliberately missing
 
