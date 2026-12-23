@@ -174,7 +174,10 @@ configuration that includes a file of the repository. It switches off hooks, `fs
 `textconv`, diff and merge drivers, pagers, signing and submodules. And it runs the command in a
 jail like the gate's; only `fetch` and `push` run outside, from the root checkout. The price: the
 runner does not use **Git LFS**, any other filter, or signed commits. A branch that adds a
-submodule is refused by `guard.py`.
+submodule is refused by `guard.py`. A repository in a git-ignored directory ends the lap as well,
+though git itself never looks there: a quick gate must not leave one in the worktree, as CMake's
+`FetchContent` (`build/_deps/*/.git`) and SwiftPM (`.build/checkouts`) do. Point such a build
+directory outside the tree, at one in `FACTORY_SANDBOX_WRITE`.
 
 **See it hold on your machine before believing it**, with a control that must leak:
 
@@ -281,7 +284,9 @@ does not take it back.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the `HOLDOUT_` lines in the gate log are the runner's own.** The others are printed by
-  `harness/`, which the builder can edit. Keep `HOLDOUT_PASSED` in `FACTORY_REQUIRED_MARKERS`.
+  `harness/`, which the builder can edit. Add `HOLDOUT_PASSED` to `FACTORY_REQUIRED_MARKERS` once
+  you have a holdout: the shipped list does not have it, and until it does, a gate that found no
+  holdout is green.
 - **The macOS jail is weaker, and has not been run on a Mac.** `sandbox-exec` cannot give the gate
   a loopback of its own, so with the network closed the gate still reaches every service on this
   machine's `localhost`; and it hides your home and the holdout, not the rest of the disk. The
