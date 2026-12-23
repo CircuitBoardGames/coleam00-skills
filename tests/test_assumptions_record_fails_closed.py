@@ -52,12 +52,14 @@ def _run(tmp_path, block_record=False):
         (repo / RECORD).symlink_to(tmp_path / "gone" / "0003-widget.txt")
     shim = tmp_path / "bin"
     shim.mkdir()
+    (tmp_path / "home").mkdir()
     (shim / "python").symlink_to(sys.executable)
     agent = shim / "agent"
     agent.write_text(AGENT, encoding="utf-8")
     agent.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FACTORY_")}
-    env.update(GIT_ID, PATH=f"{shim}{os.pathsep}{os.environ['PATH']}", FACTORY_BACKEND="files",
+    # A home of its own: CI's temp dir lies in the runner's home, where a node's shell would not see the shim.
+    env.update(GIT_ID, HOME=str(tmp_path / "home"), PATH=f"{shim}{os.pathsep}{os.environ['PATH']}", FACTORY_BACKEND="files",
                FACTORY_AGENT=str(agent), FACTORY_LOCK_HELD=str(tmp_path / "held.lock"))
     r = subprocess.run(["bash", "factory/run-workflow.sh", "implement-issue", ISSUE], cwd=repo, env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)

@@ -334,8 +334,11 @@ def test_a_node_sees_the_diff_it_is_asked_to_review(repo, driver):
     repo.plain("add", "-A", cwd=repo.wt)
     repo.plain("commit", "-q", "-m", "change", cwd=repo.wt)
     repo.config(*driver)
-    r = subprocess.run(["bash", "-c", ". factory/git.sh; command git diff main...work"], cwd=repo.root,
-                       env=repo.env, capture_output=True, text=True)
+    shim = repo.root.parent / "bin"                    # CI has no `python`, only python3
+    shim.mkdir()
+    (shim / "python").symlink_to(sys.executable)
+    r = subprocess.run(["bash", "-c", ". factory/git.sh; command git diff main...work"], cwd=repo.root, text=True,
+                       env={**repo.env, "PATH": f"{shim}{os.pathsep}{repo.env['PATH']}"}, capture_output=True)
     assert r.returncode == 0 and "+changed" in r.stdout, r.stdout + r.stderr
 
 
