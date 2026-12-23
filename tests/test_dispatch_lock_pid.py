@@ -41,13 +41,16 @@ def factory(tmp_path):
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    for name in ("orchestrator.sh", "run-workflow.sh", "config.sh", "isolation.py"):
+    for name in ("orchestrator.sh", "run-workflow.sh", "config.sh", "isolation.py", "git.sh", "safegit.py",
+                 "jail.py"):
         shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / ".gitignore").write_text(".env\nsecrets.json\ncredentials.json\n", encoding="utf-8")
     (repo / "factory/state.py").write_text(STATE.format(target=TARGET), encoding="utf-8")
     shim = tmp_path / "bin"
     shim.mkdir()
     (shim / "python").symlink_to(sys.executable)
+    (shim / "claude").write_text('#!/bin/sh\necho "2.1.357 (Claude Code)"\n', encoding="utf-8")
+    (shim / "claude").chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FACTORY_")}
     env.update(PATH=f"{shim}{os.pathsep}{os.environ['PATH']}", FACTORY_AUTONOMY="1")
 

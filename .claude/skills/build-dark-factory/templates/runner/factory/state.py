@@ -34,7 +34,6 @@ from __future__ import annotations
 import glob
 import json
 import os
-import subprocess
 import sys
 
 # UTF-8 on every stream, unconditionally. Windows defaults stdio to the ANSI codepage,
@@ -52,6 +51,7 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # So `import gh_backend` works however this file was invoked.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import safegit  # noqa: E402
 
 ISSUE_STATES = ["untriaged", "accepted", "deferred", "rejected",
                 "needs-human", "in-progress", "done"]
@@ -129,9 +129,9 @@ def backend() -> str:
     explicit = os.environ.get("FACTORY_BACKEND", "").strip()
     if explicit:
         return explicit
-    rc = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ROOT,
-                        capture_output=True, text=True).returncode
-    return "github" if rc == 0 else "files"
+    # Through safegit like every git call, and a refusal is raised: read as "no remote" it
+    # would put a GitHub repo on the file backend, which is the silent failure above.
+    return "github" if safegit.run("remote", "get-url", "origin").returncode == 0 else "files"
 
 
 def parse(path: str) -> dict:

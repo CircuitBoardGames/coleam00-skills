@@ -21,7 +21,8 @@
 
 set -euo pipefail
 
-ROOT="$(git rev-parse --show-toplevel)"
+# shellcheck source=factory/git.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git.sh"        # ROOT, and `git` through factory/safegit.py
 cd "$ROOT"
 
 DRY_RUN=0

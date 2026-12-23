@@ -18,8 +18,9 @@ same class of mistake as counting a skipped check as a passed one.
 from __future__ import annotations
 import fnmatch
 import os
-import subprocess
 import sys
+
+import safegit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -91,7 +92,11 @@ FILE_CAP = int(os.environ.get("FACTORY_FILE_CAP", "12"))
 
 
 def git(*args: str) -> tuple[int, str]:
-    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    try:
+        p = safegit.run(*args, cwd=ROOT)
+    except safegit.Refused as e:
+        print(f"GIT_REFUSED: {e}")
+        return 128, ""
     return p.returncode, p.stdout.strip()
 
 
@@ -169,11 +174,22 @@ def main() -> int:
                 if not matches(parts[2], SIZE_EXEMPT):
                     lines += int(parts[0]) + int(parts[1])
 
+    # A gitlink is a pointer to another repository, and git enters a directory that has one.
+    # Nothing in the factory makes one on purpose, and no diff a judge reads shows its content.
+    rc, raw = git("diff", "--raw", "--no-renames", rng)
+    if rc != 0:
+        print(f"GUARD_ERROR: git diff --raw {rng} failed. Failing closed.")
+        return 2
+    gitlinks = [row.split("\t", 1)[1] for row in raw.splitlines()
+                if row.startswith(":") and row.split()[1] == "160000"]
+
     print(f"GUARD_START range={rng} files={len(changed)} lines={lines}")
 
     violations: list[tuple[str, str]] = []
     for f in changed:
-        if matches(f, PROTECTED):
+        if f in gitlinks:
+            violations.append((f, "a pointer to another git repository, not a file"))
+        elif matches(f, PROTECTED):
             violations.append((f, "protected file (FACTORY_RULES.md 5)"))
         elif matches(f, BINARY_ASSETS):
             violations.append((f, "banned file category (see BINARY_ASSETS)"))

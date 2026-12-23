@@ -21,6 +21,8 @@ GIT_ID = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
 # No node edits a file, so the lap ends at the empty-diff escalation after the assumptions block.
 AGENT = """#!/usr/bin/env python3
 import sys
+if sys.argv[1:] == ["--version"]:
+    sys.exit(print("2.1.357 (Claude Code)"))
 prompt = sys.argv[sys.argv.index("-p") + 1]
 if prompt.startswith("NODE plan "):
     rundir = prompt.split()[2]
@@ -34,7 +36,7 @@ def _run(tmp_path, block_record=False):
     (repo / "factory/prompts").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     for name in ("run-workflow.sh", "config.sh", "state.py", "gh_backend.py", "node_failure.py",
-                 "isolation.py"):
+                 "isolation.py", "git.sh", "safegit.py", "jail.py"):
         shutil.copy(FACTORY / name, repo / "factory" / name)
     for node in ("prime", "plan", "implement"):
         (repo / f"factory/prompts/{node}.md").write_text(f"NODE {node} {{{{rundir}}}}\n", encoding="utf-8")

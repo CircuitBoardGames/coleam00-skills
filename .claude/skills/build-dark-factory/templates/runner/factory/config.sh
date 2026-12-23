@@ -15,14 +15,18 @@
 # The factory shells out to a command and reads an exit code, so this is genuinely
 # swappable in an afternoon - see references/automation.md for each agent's flags. The part
 # to port with care is the sandbox: node() passes Claude Code's `--settings`, and an agent
-# that ignores it runs with the holdout readable.
+# that ignores it runs with the holdout readable. So the runner asks `"$AGENT" --version` and
+# refuses to start on anything but `2.1.314 (Claude Code)` or later. A wrapper round claude
+# passes its arguments on and just works. A wrapper round another agent has to turn those
+# settings into that agent's own sandbox, and answers `--version` in that form only once it does.
 #
 # ONE EXECUTABLE, NO ARGUMENTS. `run-workflow.sh` invokes this as "$AGENT" -p ... , so the
 # whole value is treated as a single command name. `FACTORY_AGENT="npx some-agent"` or
 # `"bash ./my-agent.sh"` fails with `No such file or directory` naming the entire string -
 # which reads as "the agent is not installed" for something that runs fine when you type
 # it. If you need arguments or a wrapper, write a one-line executable script and point
-# this at that:  FACTORY_AGENT="./factory/my-agent.sh"  (with a shebang, and chmod +x).
+# this at that:  FACTORY_AGENT="./factory/my-agent.sh"  (with a shebang, chmod +x, and
+# `exec claude "$@"` as its last line).
 FACTORY_AGENT="${FACTORY_AGENT:-claude}"
 
 # Two slots decide quality: the one that PLANS and the one that IMPLEMENTS. A premium
@@ -160,7 +164,7 @@ FACTORY_HEALTH_MARKERS="${FACTORY_HEALTH_MARKERS:-}"
 # Read by factory/install-trigger.sh. Slower than feels right: a fast loop multiplies
 # the cost of a mistake before you have noticed the mistake.
 FACTORY_INTERVAL_MINUTES="${FACTORY_INTERVAL_MINUTES:-30}"
-FACTORY_TASK_NAME="${FACTORY_TASK_NAME:-dark-factory-$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo factory)")}"
+FACTORY_TASK_NAME="${FACTORY_TASK_NAME:-dark-factory-$(basename "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)")}"
 
 # What the dispatcher actually launches. Swap this if you drive your nodes with a
 # workflow engine instead of the bundled runner.
@@ -214,7 +218,7 @@ factory_notify() {              # factory_notify <target> <reason...>
 # An absolute path OUTSIDE this repository and its worktrees, committed nowhere. The runner
 # refuses to start when it is inside the repo or tracked in git (factory/isolation.py), and
 # every node's sandbox denies reads of it. Back it up: git no longer does.
-FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-$HOME/.dark-factory/$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo factory)")/holdout}"
+FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-$HOME/.dark-factory/$(basename "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)")/holdout}"
 
 # --- the sandbox every node runs in ------------------------------------------
 # Both empty, and empty is the tightest. Space-separated. Set them HERE and not in
@@ -224,9 +228,33 @@ FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-$HOME/.dark-factory/$(basename "$(gi
 # usually for a package registry. Every host here is somewhere a test can send what it reads.
 FACTORY_NODE_DOMAINS="${FACTORY_NODE_DOMAINS:-}"
 
-# Directories outside the worktree that a node's shell AND the full gate may write, for a
-# build cache such as ~/.cargo or ~/.npm. They must exist already.
+# Directories outside the worktree that a node's shell may write, for a build cache such as
+# ~/.cargo or ~/.npm. They must exist already. The full gate gets a COPY of each, thrown away
+# when it ends, so keep them small enough to copy.
 FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
+
+# --- the jail the full gate runs in ------------------------------------------
+# The gate runs tests the builder wrote. It sees the system (/usr and the like), the Python
+# that runs the factory, and a copy of what is committed, and nothing else: not your home, not
+# the repository's .git, not your environment. What your gate needs beyond that you name here,
+# and the builder's code can read all of it. Space-separated.
+#
+# Directories to show it, read-only: a toolchain in your home (~/.nvm/versions/node/v24.0.0,
+# ~/.rustup) or under /opt. Name the narrowest one. Your home itself is refused.
+FACTORY_GATE_READ="${FACTORY_GATE_READ:-}"
+
+# NAMES of environment variables to pass on, such as JAVA_HOME or DATABASE_URL. Give a test
+# database its own password: whatever is in these, the builder's code has.
+FACTORY_GATE_ENV="${FACTORY_GATE_ENV:-}"
+
+# 0: the gate, the app under test and the holdout have a loopback of their own and no other
+# network, which is all a server and its tests need. 1 opens it, for a gate that installs
+# packages or uses a database, and this is WHAT IT GIVES AWAY: code no human has read can then
+# reach the internet and every service on this machine and your network, including any that
+# asks for no password; and the app can send the holdout's inputs out, or store them where a
+# later node finds them, so the holdout stops being secret from a builder that wants it.
+# Prefer a cache in FACTORY_SANDBOX_WRITE, or a database the harness starts inside the gate.
+FACTORY_GATE_NETWORK="${FACTORY_GATE_NETWORK:-0}"
 
 # Config files that must be git-ignored before any node that can commit runs. An empty
 # `git check-ignore` result means your next run publishes your key.
@@ -250,6 +278,9 @@ export FACTORY_AGENT \
        FACTORY_E2E_FLOOR_FILE \
        FACTORY_E2E_FLOOR_KEY \
        FACTORY_FILE_CAP \
+       FACTORY_GATE_ENV \
+       FACTORY_GATE_NETWORK \
+       FACTORY_GATE_READ \
        FACTORY_HEALTH_CMD \
        FACTORY_HEALTH_MARKERS \
        FACTORY_HOLDOUT_DIR \

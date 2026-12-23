@@ -63,6 +63,8 @@ import re
 import subprocess
 import sys
 
+import safegit
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The six labels Cole created, plus the three the move showed were missing. Every one of
@@ -112,7 +114,7 @@ def gh(*args: str) -> str:
     read. A check that cannot read the artifact it is checking reports the artifact as
     broken, which is a false alarm that costs exactly as much trust as a missed one.
     """
-    p = subprocess.run(["gh", *args], cwd=ROOT, capture_output=True)
+    p = subprocess.run(["gh", *args], cwd=ROOT, env=safegit.environment(), capture_output=True)
     out = p.stdout.decode("utf-8", "replace")
     if p.returncode != 0:
         err = (p.stderr or p.stdout).decode("utf-8", "replace")
@@ -354,7 +356,8 @@ def comment(target: str, body: str) -> str:
     # Bytes, explicitly. `text=True` encodes stdin with the platform codepage, which on
     # Windows is how a correct rejection full of em-dashes arrived full of U+FFFD.
     p = subprocess.run(["gh", kind, "comment", str(num), "--body-file", "-"],
-                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True)
+                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True,
+                       env=safegit.environment())
     if p.returncode != 0:
         raise GhError(f"gh {kind} comment failed: "
                       f"{(p.stderr or p.stdout).decode('utf-8', 'replace').strip()}")
@@ -373,7 +376,8 @@ def edit_comment(url: str, body: str) -> str:
     p = subprocess.run(["gh", "api", "-X", "PATCH",
                         f"/repos/{repo()}/issues/comments/{m.group(1)}",
                         "-F", "body=@-"],
-                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True)
+                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True,
+                       env=safegit.environment())
     if p.returncode != 0:
         raise GhError(f"gh api PATCH failed: "
                       f"{(p.stderr or p.stdout).decode('utf-8', 'replace').strip()}")
@@ -387,7 +391,8 @@ def create_pr(title: str, body: str, base: str, head: str) -> tuple[int, str]:
     body = body.rstrip() + "\n"
     p = subprocess.run(["gh", "pr", "create", "--base", base, "--head", head,
                         "--title", title, "--body-file", "-"],
-                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True)
+                       cwd=ROOT, input=body.encode("utf-8"), capture_output=True,
+                       env=safegit.environment())
     if p.returncode != 0:
         raise GhError(f"gh pr create failed: "
                       f"{(p.stderr or p.stdout).decode('utf-8', 'replace').strip()}")

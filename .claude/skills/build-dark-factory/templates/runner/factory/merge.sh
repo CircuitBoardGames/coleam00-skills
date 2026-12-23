@@ -24,7 +24,8 @@
 set -euo pipefail
 
 PR_FILE="${1:?a PR target: gh:pr:<n> or .factory/prs/<id>.md}"
-ROOT="$(git rev-parse --show-toplevel)"
+# shellcheck source=factory/git.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git.sh"        # ROOT, and `git` through factory/safegit.py
 cd "$ROOT"
 
 case "$PR_FILE" in

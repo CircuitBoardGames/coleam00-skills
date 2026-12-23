@@ -29,7 +29,8 @@ def _factory(tmp_path, issue=ISSUE, assumption=None):
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
-    for name in ("orchestrator.sh", "merge.sh", "state.py", "gh_backend.py", "guard.py", "config.sh"):
+    for name in ("orchestrator.sh", "merge.sh", "state.py", "gh_backend.py", "guard.py", "config.sh",
+                 "git.sh", "safegit.py", "jail.py"):
         shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / "factory/deploy.sh").write_text('echo "DEPLOY_STUB"\n', encoding="utf-8")
     (repo / "issues").mkdir()

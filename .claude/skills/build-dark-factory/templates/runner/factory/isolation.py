@@ -4,31 +4,40 @@
     python factory/isolation.py settings <cwd> <rundir>  the settings one node runs under
     python factory/isolation.py gate <tree> -- <cmd...>  the full gate, then the holdout
 
-THREE THINGS RUN CODE A MODEL WROTE, and each needs its own wall:
+FOUR THINGS RUN CODE A MODEL WROTE, and each needs its own wall:
 
   1. A node's own shell. Claude Code's sandbox covers it, `--quick` gate included: a test
      the node wrote is a child of that shell. `settings` prints what turns it on.
   2. The full gate. The RUNNER starts it, so no agent sandbox applies, and it executes the
-     same node-written tests. `gate` starts it in `jail()`, where the holdout is not there.
+     same node-written tests. `gate` starts it in `jail()`, where neither the holdout nor
+     anything else of yours is there.
   3. The app under the holdout. `gate` runs the holdout itself outside the jail, because it
      must be readable to run, and hands it `jail()` as the only way to start the app.
+  4. The runner's git, which runs programs a tree names. That is safegit.py.
 
-A deny on the Read tool covers none of the three, which is how the first version of this
+A deny on the Read tool covers none of the four, which is how the first version of this
 leaked: `python -c "print(open(...).read())"` is not the Read tool, and neither is
 `git show` on a holdout that was committed. That is also why `check` refuses a tracked one.
 """
 from __future__ import annotations
 
+import ast
+import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(os.path.realpath(__file__)).parent.parent
+import safegit
+from jail import ROOT, Mount, Refused, box, hidden, holdout_dir, home, safe_path, visible, within
+
 LEGACY = ".factory/holdout"
 
 # The oldest Claude Code that knows every setting below. An older one ignores the keys it
@@ -40,34 +49,15 @@ MOVE = ("Move it: put the scenarios in a directory outside this repository and i
         "tracked copy, and REWRITE the scenarios, because git history still holds the old "
         "ones. Steps: 'Moving an existing holdout' in the runner README")
 
-
-class Refused(Exception):
-    pass
+git = safegit.run
 
 
-def git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                          env={**env, "LC_ALL": "C"})
-
-
-def git_or_refuse(*args: str, cwd: Path = ROOT) -> str:
-    p = git(*args, cwd=cwd)
+def git_or_refuse(*args: str, **kw) -> str:
+    p = git(*args, **kw)
     if p.returncode != 0:
-        raise Refused(f"`git {' '.join(args)}` failed in {cwd}, so where the holdout stands "
-                      f"cannot be checked: {p.stderr.strip()[:200]}")
+        raise Refused(f"`git {' '.join(args)}` failed, so where the holdout stands cannot be "
+                      f"checked: {p.stderr.strip()[:200]}")
     return p.stdout
-
-
-def holdout_dir() -> Path:
-    raw = os.environ.get("FACTORY_HOLDOUT_DIR", "").strip()
-    if not raw:
-        raise Refused("FACTORY_HOLDOUT_DIR is empty")
-    return Path(os.path.abspath(ROOT / os.path.expanduser(raw)))
-
-
-def within(inner: Path, outer: Path) -> bool:
-    return inner == outer or outer in inner.parents
 
 
 def overlap(a: Path, b: Path) -> bool:
@@ -76,23 +66,134 @@ def overlap(a: Path, b: Path) -> bool:
     return any(within(x, y) or within(y, x) for x, y in ((a, b), (a2, b2)))
 
 
+def listed(name: str) -> list[Path]:
+    """A space-separated list of paths from factory/config.sh."""
+    return [Path(os.path.abspath(ROOT / os.path.expanduser(p)))
+            for p in os.environ.get(name, "").split()]
+
+
 def extra_writable() -> list[Path]:
-    return [Path(os.path.abspath(os.path.expanduser(p)))
-            for p in os.environ.get("FACTORY_SANDBOX_WRITE", "").split()]
-
-
-def hidden() -> list[Path]:
-    """What no model-written code may read: the holdout, and the agent's own transcripts.
-
-    The transcripts because a holdout drafted in a Claude Code session is in that session's
-    log, word for word, under a directory every later node could open.
-    """
-    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
-    paths = [holdout_dir()] + [cfg / n for n in ("projects", "file-history", "history.jsonl")]
-    return list(dict.fromkeys(p for q in paths for p in (q, Path(os.path.realpath(q)))))
+    return listed("FACTORY_SANDBOX_WRITE")
 
 
 # ------------------------------------------------------------------------------ check
+def scenario_files(h: Path) -> list[Path]:
+    # appproc.py is the driver, copied from harness/ on purpose. It asserts nothing.
+    return [p for p in sorted(h.rglob("*"))
+            if p.is_file() and p.stat().st_size and p.name not in ("appproc.py", "last-run.log")
+            and not {"__pycache__", GATE_DIR} & set(p.relative_to(h).parts)]
+
+
+def past_holdouts(names: set[str]) -> tuple[int, list[str]]:
+    """How many versions of the old holdout git history holds, and the text of those and of
+    everything else in history that has a scenario file's name or `holdout` in its path."""
+    out = git_or_refuse("log", "--all", "--reflog", "-m", "--format=", "--raw", "--no-abbrev",
+                        "--no-renames", "-z", "--", LEGACY, ":(glob)**/*holdout*",
+                        ":(glob)**/*holdout*/**", *(f":(glob)**/{n}" for n in sorted(names)))
+    fields = iter(out.split("\0"))
+    blobs = {}
+    for meta in fields:
+        if not meta.strip().startswith(":"):
+            continue                         # what separates two commits
+        blob, path = meta.split()[3], next(fields)
+        if blob.strip("0") and os.path.basename(path) != "appproc.py":
+            blobs[blob] = blobs.get(blob, False) or path.startswith(LEGACY + "/")
+    if not blobs:
+        return 0, []
+    raw = git("cat-file", "--batch", input="".join(b + "\n" for b in blobs).encode()).stdout
+    texts, at = [], 0
+    while at < len(raw):
+        end = raw.index(b"\n", at)
+        head = raw[at:end].split()
+        at = end + 1
+        if head[-1] != b"missing":
+            size = int(head[2])
+            if head[1] == b"blob":
+                texts.append(raw[at:at + size].decode("utf-8", "replace"))
+            at += size + 1
+    return sum(blobs.values()), texts
+
+
+def code_lines(text: str) -> list[str]:
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    return [line for line in lines if len(line) >= 12 and not line.startswith(("#", "//"))]
+
+
+def literals(text: str) -> set[str]:
+    return {a or b for a, b in re.findall(r"""\"([^"\n]{8,})\"|'([^'\n]{8,})'""", text)}
+
+
+def units(p: Path) -> list[tuple[int, str, bool]]:
+    """(line, text, compare its lines?) of each part: a function or a table, else the file.
+
+    Every holdout made from the template has its imports, `expect` and `main`, and a rewritten
+    one may keep its scenarios' names, so of `main` and the tables only the values count.
+    """
+    text = p.read_text(encoding="utf-8", errors="replace")
+    try:
+        body = ast.parse(text).body if p.suffix == ".py" else []
+    except SyntaxError:
+        body = []
+    defs = [n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and n.name not in ("main", "expect")]
+    rest = [n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign))
+            or getattr(n, "name", "") == "main"]
+    if not defs and not any(isinstance(n, ast.FunctionDef) for n in rest):
+        return [(1, text, True)]
+    return [(n.lineno, ast.get_source_segment(text, n) or "", n in defs) for n in defs + rest]
+
+
+def barely_changed(files: list[Path], old: list[str], base: str) -> list[str]:
+    """Where a scenario is still, by more than half, one that git history holds."""
+    old_lines = {line for text in old for line in code_lines(text)}
+    old_text = "\n".join(old)
+    parts = [(p, *u) for p in files for u in units(p)]
+    shared = {v for _, _, text, _ in parts for v in literals(text) if v in old_text}
+    if shared:
+        # A value the product's own code has, such as a route, says nothing about a scenario.
+        # `grep` exits 1 when there is none, and then every shared value counts.
+        shared -= set(git("grep", "-h", "-o", "-F", "-f", "-", base + "^{tree}",
+                          input="\n".join(sorted(shared))).stdout.splitlines())
+    found = []
+    for p, line, text, whole in parts:
+        lines, values = code_lines(text) if whole else [], literals(text)
+        same = sum(x in old_lines for x in lines)
+        if len(lines) >= 3 and same * 2 > len(lines):
+            found.append(f"{p}:{line} ({same} of {len(lines)} lines)")
+        elif len(values & shared) >= 2 and len(values & shared) * 2 > len(values):
+            found.append(f"{p}:{line} ({len(values & shared)} of {len(values)} values)")
+    return found
+
+
+def check_agent() -> None:
+    """The agent must be a Claude Code new enough for every setting, whatever starts it.
+
+    Asked, not read off the file name: config.sh recommends a wrapper, and a wrapper round an
+    old version is an old version. No clear answer is a refusal, because an agent that does not
+    know `--settings` runs the node with no sandbox and says nothing.
+    """
+    raw = os.environ.get("FACTORY_AGENT", "").strip() or "claude"
+    need = ".".join(map(str, MIN_CLAUDE))
+    agent = shutil.which(str(ROOT / raw) if "/" in raw else raw)
+    if not agent:
+        raise Refused(f"FACTORY_AGENT is {raw!r}, which is not an executable here")
+    try:
+        p = subprocess.run([agent, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=60)
+        said = p.stdout if p.returncode == 0 else f"exit {p.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        said = type(e).__name__
+    m = re.search(r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)", said)
+    if not m:
+        raise Refused(f"cannot tell whether {agent} honours the sandbox settings the nodes run "
+                      f"under: `{agent} --version` answered {said.strip()[:60]!r}, not a Claude "
+                      f"Code version. A wrapper has to pass its arguments on: exec claude \"$@\"")
+    if tuple(map(int, m.groups())) < MIN_CLAUDE:
+        raise Refused(f"{agent} is Claude Code {'.'.join(m.groups())}, and the sandbox settings "
+                      f"the nodes run under need {need} or later. An older one ignores them "
+                      f"silently. Update it")
+
+
 def check(base: str | None) -> None:
     h = holdout_dir()
     if re.search(r"[*?\[\]!\s]", str(h)):
@@ -118,55 +219,95 @@ def check(base: str | None) -> None:
         raise Refused(f"holdout files are {'tracked in git' if tracked else 'still on disk'} "
                       f"under {LEGACY}/ in this repository. {MOVE}")
 
-    for w in extra_writable():
-        if overlap(h, w):
-            raise Refused(f"FACTORY_SANDBOX_WRITE grants {w}, which overlaps the holdout {h}")
+    for name in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ"):
+        for w in listed(name):
+            if overlap(h, w):
+                raise Refused(f"{name} grants {w}, which overlaps the holdout {h}")
 
+    files = scenario_files(h)
     if h.is_dir():
-        own = git("ls-files", cwd=h)
+        # Plain git, in a directory no node can write, which the jail would hide.
+        own = subprocess.run(["git", "ls-files"], cwd=h, env=safegit.environment(),
+                             capture_output=True, text=True)
         if own.returncode == 0 and own.stdout.strip():
             raise Refused(f"the holdout {h} is tracked in git, and a history is a second copy "
                           f"nothing hides. {MOVE}")
         if own.returncode != 0 and "not a git repository" not in own.stderr:
             raise Refused(f"cannot tell whether the holdout {h} is tracked in git: "
                           f"{own.stderr.strip()[:200]}")
-        for p in sorted(h.rglob("*")):
-            # appproc.py is the driver, copied from harness/ on purpose. It asserts nothing.
-            if not p.is_file() or not p.stat().st_size or p.name == "appproc.py" \
-                    or "__pycache__" in p.parts:
-                continue
-            blob = git_or_refuse("hash-object", "--no-filters", "--", str(p)).strip()
+        for p in files:
+            blob = git_or_refuse("hash-object", "--no-filters", "--stdin",
+                                 input=p.read_bytes()).decode().strip()
             if git("cat-file", "-e", blob).returncode == 0:
                 raise Refused(f"{p} is byte for byte in this repository's git history, so a "
                               f"node can print it with `git show`. Rewrite the scenario; "
                               f"moving it was not enough")
 
-    agent = shutil.which(os.environ.get("FACTORY_AGENT", "claude"))
-    if agent and os.path.basename(agent) == "claude":
-        out = subprocess.run([agent, "--version"], capture_output=True, text=True).stdout
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-        if not m or tuple(map(int, m.groups())) < MIN_CLAUDE:
-            raise Refused(f"{agent} reports version {out.strip()[:60]!r}, and the sandbox "
-                          f"settings the nodes run under need Claude Code "
-                          f"{'.'.join(map(str, MIN_CLAUDE))} or later. An older one ignores "
-                          f"them silently. Update it")
+    versions, old = past_holdouts({p.name for p in files})
+    same = barely_changed(files, old, base or "HEAD") if old else []
+    if same:
+        raise Refused(f"{len(same)} part(s) of the holdout are still mostly what git history "
+                      f"holds, where every node can read them: {', '.join(same[:5])}. Rewrite "
+                      f"them: same intent, new inputs, new sequences, new expected values. A new "
+                      f"header or new names are not a new scenario")
 
-    print(f"HOLDOUT_LOCATION_OK {h}{'' if h.is_dir() else ' (no scenarios there yet)'}")
+    check_agent()
+
+    print(f"HOLDOUT_LOCATION_OK {h}{'' if files else ' (no scenarios there yet)'}")
+    if versions:
+        print(f"HOLDOUT_HISTORY {versions} version(s) of files under {LEGACY}/ are in this "
+              f"repository's git history, and every node can read them. "
+              + (f"The {len(files)} file(s) in use now were compared with them and are not those. "
+                 if files else "Write new scenarios; do not bring those back. ")
+              + "Count everything in the old ones as known to the builder. Nothing here rewrites "
+                "history, and rewriting one that was pushed does not take it back.")
+    if git_or_refuse("rev-parse", "--is-shallow-repository").strip() == "true":
+        print("HOLDOUT_HISTORY this is a shallow clone, so older history was not compared")
 
 
 # --------------------------------------------------------------------------- settings
+# What a project's settings may hold. The rest either loosens the sandbox (`sandbox`,
+# `additionalDirectories`, `defaultMode`), names a program that runs outside it (`apiKeyHelper`,
+# `awsAuthRefresh`, `statusLine`, plugins) or sets the environment those start in (`env`). Hooks
+# and MCP servers stay off in a node whatever this file says. A list of what is allowed, so that
+# a key a later Claude Code learns is refused until somebody has read what it does.
+PROJECT_KEYS = {"$schema", "permissions", "hooks", "disableAllHooks", "enableAllProjectMcpServers",
+                "enabledMcpjsonServers", "disabledMcpjsonServers", "attribution",
+                "includeCoAuthoredBy", "cleanupPeriodDays", "language", "outputStyle",
+                "respectGitignore"}
+
+
+def check_project_settings(project: Path) -> None:
+    if not project.exists():
+        return
+    try:
+        found = json.loads(project.read_text(encoding="utf-8"))
+        bad = [f"`{k}`" for k in found if k not in PROJECT_KEYS]
+        bad += [f"`permissions.{k}`" for k in found.get("permissions", {})
+                if k not in ("allow", "ask", "deny")]
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused(f"cannot read {project}, which every node loads: {e}")
+    if bad:
+        # Lists in settings files MERGE, so a `sandbox` block there can only widen this one.
+        # Measured: an `allowWrite` in the project file let a node's shell write into factory/.
+        raise Refused(f"{project} sets {', '.join(bad)}. Every node loads that file, and those "
+                      f"can loosen its sandbox or run a program outside it. Move them to "
+                      f".claude/settings.local.json, which nodes do not load; for hosts and "
+                      f"paths use FACTORY_NODE_DOMAINS and FACTORY_SANDBOX_WRITE in "
+                      f"factory/config.sh")
+
+
 def node_settings(cwd: Path, rundir: Path) -> dict:
     """What `run-workflow.sh` passes to every node as `--settings`.
 
     The key names are Claude Code's own: code.claude.com/docs/en/settings-reference.
     """
-    project = cwd / ".claude/settings.json"
-    if project.exists() and "sandbox" in json.loads(project.read_text(encoding="utf-8")):
-        # Lists in settings files MERGE, so a block there can only widen this one. Measured:
-        # an `allowWrite` in the project file let a node's shell write into factory/.
-        raise Refused(f"{project} has a `sandbox` block, which merges into the one the runner "
-                      f"sets and can only loosen it. Remove it; use FACTORY_NODE_DOMAINS and "
-                      f"FACTORY_SANDBOX_WRITE in factory/config.sh")
+    for project in dict.fromkeys((cwd / ".claude/settings.json", ROOT / ".claude/settings.json")):
+        check_project_settings(project)
+    if (cwd / ".git").is_file():
+        # The agent runs git itself as it starts, outside its sandbox, and an earlier node
+        # may have written this tree.
+        safegit.check_tree(cwd)
 
     # A shell that can write any of these gets code run OUTSIDE the sandbox afterwards: the
     # runner's scripts, git's hooks and config, the `.git` file that says where those are,
@@ -203,73 +344,217 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
     }
 
 
-# ------------------------------------------------------------------------------- jail
-def jail(tree: Path) -> list[str]:
-    """The argv prefix that runs a command with the holdout absent and only `tree` writable.
+# ------------------------------------------------------------------------------- gate
+GATE_DIR = ".gate"                  # in the holdout, so that no node can read it either
+GATE_BIN = "/run/factory/bin"
 
-    The network is left as it is, because an app under test may need its database. What that
-    leaves open is written down in the runner README.
+
+def remove(d: Path) -> None:
+    """Delete what a gate left, whatever modes it left it in."""
+    try:
+        for top, dirs, _ in os.walk(d):
+            for n in dirs:
+                p = os.path.join(top, n)
+                if not os.path.islink(p):
+                    os.chmod(p, 0o700)
+        shutil.rmtree(d)
+    except OSError as e:
+        raise Refused(f"could not delete {d}, where the gate ran: {e}. Delete it by hand")
+
+
+@contextlib.contextmanager
+def private_dir():
+    """A new folder for one gate, gone when it ends: all that anything in the jail can write."""
+    base = holdout_dir() / GATE_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    os.chmod(base, 0o700)
+    for left in base.iterdir():              # a gate that was killed could not tidy up
+        pid = left.name.partition("-")[0]
+        try:
+            os.kill(int(pid), 0)
+        except (ProcessLookupError, ValueError):
+            remove(left)
+        except PermissionError:
+            pass
+    own = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=base))
+    try:
+        yield own
+    finally:
+        remove(own)
+
+
+def fresh_tree(tree: Path, dest: Path) -> None:
+    """Copy what a commit of `tree` would hold: not what git ignores, so no `.env`, and no .git."""
+    dest.mkdir()
+    names = git_or_refuse("ls-files", "-z", "--cached", "--others", "--exclude-standard", cwd=tree)
+    for name in dict.fromkeys(filter(None, names.split("\0"))):
+        src, to = tree / name, dest / name
+        if os.path.realpath(src.parent) != os.path.join(tree, os.path.dirname(name)).rstrip("/"):
+            continue                         # reached through a link, so not a file of this tree
+        try:
+            mode = src.lstat().st_mode
+        except FileNotFoundError:
+            continue                         # deleted, not committed yet
+        to.parent.mkdir(parents=True, exist_ok=True)
+        if stat.S_ISLNK(mode):
+            os.symlink(os.readlink(src), to)
+        elif stat.S_ISREG(mode):
+            shutil.copy2(src, to, follow_symlinks=False)
+        elif stat.S_ISDIR(mode):
+            to.mkdir(exist_ok=True)          # a submodule: empty, as in a new worktree
+        else:
+            raise Refused(f"{src} is not a file, a link or a directory")
+
+
+def gate_network() -> bool:
+    said = os.environ.get("FACTORY_GATE_NETWORK", "").strip().lower()
+    if said in ("1", "true", "yes", "on"):
+        return True
+    if said in ("", "0", "false", "no", "off"):
+        return False
+    raise Refused(f"FACTORY_GATE_NETWORK is {said!r}; it is 1 or 0")
+
+
+def granted(name: str) -> list[Path]:
+    paths = listed(name)
+    for p in paths:
+        if not p.exists():
+            raise Refused(f"{name} names {p}, which does not exist")
+        if within(home(), os.path.realpath(p)):
+            raise Refused(f"{name} names {p}, which is or contains your home directory")
+        if overlap(p, holdout_dir()):
+            raise Refused(f"{name} grants {p}, which overlaps the holdout")
+    return paths
+
+
+def jail(tree: Path, own: Path) -> tuple[list[str], list[Mount]]:
+    """The argv prefix that runs a command on a copy of `tree`, and what it can see.
+
+    What the copy, the home and /tmp are given is in `own` and goes with it. Your home, your
+    credentials, the repository's .git and the runner's .factory are not there at all.
     """
-    hide = [p for p in hidden() if p.exists()]
-    # Not writable even when `tree` is the root checkout, as it is when a human runs the gate
-    # by hand: what these hold is run outside the jail afterwards.
-    keep = [p for p in (tree / ".git", ROOT / "factory") if p.exists()]
-    if sys.platform == "darwin":
-        def sub(paths):
-            return " ".join(f"(subpath {json.dumps(os.path.realpath(p))})" for p in paths)
-        writable = [tree, *extra_writable(), "/tmp", "/var/folders", "/dev"]
-        rules = (f"(version 1)(allow default)(deny file-write*)(allow file-write* {sub(writable)})"
-                 f"(deny file-write* {sub(keep)})")
-        if hide:
-            rules += f"(deny file-read* file-write* {sub(hide)})"
-        return ["sandbox-exec", "-p", rules]
+    for d in ("home", "tmp", "bin", "cache"):
+        (own / d).mkdir()
+    fresh_tree(tree, own / "tree")
+    mounts: list[Mount] = [("rw", str(own / "home"), home()), ("rw", str(own / "tmp"), "/tmp"),
+                           ("rw", str(own / "tree"), str(tree)), ("ro", str(own / "bin"), GATE_BIN)]
+    for p in dict.fromkeys((sys.prefix, sys.base_prefix)):
+        if not visible(p, []) and not within(home(), os.path.realpath(p)):
+            mounts.append(("ro", p, p))
+    mounts += [("ro", str(p), str(p)) for p in granted("FACTORY_GATE_READ")]
+    for i, p in enumerate(granted("FACTORY_SANDBOX_WRITE")):
+        # A copy, thrown away: in the real one the app could leave the holdout's inputs for the
+        # next node, whose shell may write, and so read, the same directory.
+        shutil.copytree(p, own / "cache" / str(i), symlinks=True,
+                        ignore=lambda d, ns: [n for n in ns if stat.S_ISSOCK(
+                            os.lstat(os.path.join(d, n)).st_mode)])
+        mounts.append(("rw", str(own / "cache" / str(i)), str(p)))
 
-    if not shutil.which("bwrap"):
-        raise Refused("bubblewrap (`bwrap`) is not installed, so the gate cannot be run away "
-                      "from the holdout. Claude Code's sandbox needs it too: "
-                      "sudo apt-get install bubblewrap socat")
-    argv = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net",
-            "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp"]
-    # The user's service manager starts processes outside any jail on request.
-    runtime = f"/run/user/{os.getuid()}"
-    if os.path.isdir(runtime):
-        argv += ["--tmpfs", runtime]
-    argv += ["--ro-bind", str(ROOT), str(ROOT), "--bind", str(tree), str(tree)]
-    for w in extra_writable():
-        argv += ["--bind", str(w), str(w)]
-    for p in keep:
-        argv += ["--ro-bind", str(p), str(p)]
-    for p in hide:                               # last, so nothing above uncovers it
-        real = os.path.realpath(p)
-        argv += ["--tmpfs", real] if os.path.isdir(real) else ["--ro-bind", "/dev/null", real]
-    return [*argv, "--chdir", str(tree), "--"]
+    # `python` in the gate is the one that runs the runner, wherever that comes from.
+    exe = next((p for p in (sys.executable, os.path.realpath(sys.executable))
+                if visible(p, mounts)), None)
+    if not exe:
+        raise Refused(f"the gate cannot be shown {sys.executable} without showing it your home. "
+                      f"Run the factory with a system Python or one in a virtual environment")
+    for n in ("python", "python3"):
+        (own / "bin" / n).write_text(f'#!/bin/sh\nexec {shlex.quote(exe)} "$@"\n')
+        (own / "bin" / n).chmod(0o755)
+
+    mac = sys.platform == "darwin"
+    names = {"LANG", "TZ", "TERM", "USER", "LOGNAME", *os.environ.get("FACTORY_GATE_ENV", "").split()}
+    env = {k: v for k, v in os.environ.items() if k in names or k.startswith("LC_")}
+    env.update(HOME=str(own / "home") if mac else home(), TMPDIR=str(own / "tmp") if mac else "/tmp",
+               PATH=f"{own / 'bin' if mac else GATE_BIN}{os.pathsep}{safe_path()}",
+               PYTHONIOENCODING="utf-8")
+    argv = box(mounts, cwd=str(own / "tree" if mac else tree), network=gate_network(), hide=hidden())
+    # In a file and not on a command line, because `ps` shows those to everybody.
+    spec = own / "spec.json"
+    spec.touch(mode=0o600)
+    spec.write_text(json.dumps({"argv": argv, "env": env}), encoding="utf-8")
+    return [sys.executable, "-I", str(ROOT / "factory/jail.py"), str(spec)], mounts
+
+
+def beside_the_app(cmd: list[str]) -> list[str]:
+    """Run the holdout where it can reach the app, which has no network but its own loopback.
+
+    So the holdout goes in a network namespace of its own and the app's jail, started from in
+    there, shares that one. The holdout keeps the disk and loses the internet with the app.
+    """
+    if gate_network() or sys.platform == "darwin":
+        return cmd
+    return [shutil.which("bwrap"), "--die-with-parent", "--dev-bind", "/", "/", "--unshare-net",
+            "--", *cmd]
 
 
 PROBE = """
-import os, sys
-for p in sys.argv[2:]:
+import json, os, socket, sys
+want = json.loads(sys.argv[1])
+for p in want["hidden"]:
     try:
-        seen = os.listdir(p) if os.path.isdir(p) else open(p).read(1)
+        seen = os.listdir(p) if os.path.isdir(p) else open(p, "rb").read(1)
     except OSError:
         seen = None
     if seen:
         sys.exit("the jail does not hide " + p)
-if os.access(sys.argv[1], os.W_OK):
-    sys.exit("the jail can write " + sys.argv[1])
+try:
+    open(want["mark"], "w").close()        # the caller looks whether this reached the real one
+except OSError:
+    pass
+if want["offline"] and [n for _, n in socket.if_nameindex()] != ["lo"]:
+    sys.exit("the jail has a network")
+open("/".join([os.environ["HOME"], ".probe"]), "w").close()
+os.remove("/".join([os.environ["HOME"], ".probe"]))
 print("JAIL_OK")
 """
 
 
 def gate(tree: Path, cmd: list[str]) -> int:
     """The full gate in the jail, then the holdout, which only this process can read."""
-    prefix = jail(tree)
-    p = subprocess.run([*prefix, os.path.realpath(sys.executable), "-c", PROBE,
-                        str(ROOT / "factory"), *map(str, hidden())],
-                       capture_output=True, text=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that `own` is removed
+    with private_dir() as own:
+        return gate_in(own, tree, cmd)
+
+
+def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
+    network = gate_network()
+    prefix, mounts = jail(tree, own)
+    prefix_for_app = prefix
+    if not network and sys.platform != "darwin":
+        # The app shares the namespace `beside_the_app` makes, and that one is empty.
+        spec = json.loads((own / "spec.json").read_text(encoding="utf-8"))
+        at = spec["argv"].index("--unshare-all") + 1
+        spec["argv"].insert(at, "--share-net")
+        beside = own / "spec-app.json"
+        beside.touch(mode=0o600)
+        beside.write_text(json.dumps(spec), encoding="utf-8")
+        prefix_for_app = [*prefix[:-1], str(beside)]
+
+    shown = [d for _, s, d in mounts if s == d]
+    yours = [p for n in os.listdir(home()) for p in [os.path.join(home(), n)]
+             if not any(within(p, d) or within(d, p) for d in (*shown, str(tree)))]
+    mark = f"factory/.jail-{own.name}"
+    want = {"hidden": [*map(str, hidden()), *yours], "mark": str(ROOT / mark),
+            "offline": not network and sys.platform != "darwin"}
+    # Through the longer way in, which has every part of the shorter one.
+    p = subprocess.run(beside_the_app([*prefix_for_app, "python", "-c", PROBE, json.dumps(want)]),
+                       cwd=tree, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if p.returncode != 0 or "JAIL_OK" not in p.stdout:
         raise Refused(f"the jail does not work here, so nothing was run: "
                       f"{(p.stderr or p.stdout).strip()[-300:]}")
+    if (ROOT / mark).exists():
+        (ROOT / mark).unlink()
+        raise Refused(f"the jail can write {ROOT / 'factory'}, so nothing was run")
+    (own / "tree" / mark).unlink(missing_ok=True)
+
+    exe = shutil.which(cmd[0], path=safe_path())
+    if exe and cmd[0] not in ("python", "python3") and not visible(exe, mounts):
+        raise Refused(f"the gate's command {cmd[0]} is {exe}, which the jail does not show. Add "
+                      f"the directory it is installed in to FACTORY_GATE_READ in "
+                      f"factory/config.sh, never your home")
+    if network:
+        print("GATE_NETWORK open: FACTORY_GATE_NETWORK is set, so code the builder wrote can "
+              "reach the internet and this machine's services, and can send out what the "
+              "holdout gives the app", flush=True)
 
     run = subprocess.Popen([*prefix, *cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -289,12 +574,13 @@ def gate(tree: Path, cmd: list[str]) -> int:
 
     # Only counts reach the gate log, because nodes read the gate log. The detail stays with
     # the scenarios, for a human.
-    env = {**os.environ, "FACTORY_APP_ROOT": str(tree), "FACTORY_APP_JAIL": shlex.join(prefix)}
+    env = {**os.environ, "FACTORY_APP_JAIL": shlex.join(prefix_for_app),
+           "FACTORY_APP_ROOT": str(own / "tree" if sys.platform == "darwin" else tree)}
     detail = h / "last-run.log"
     with open(detail, "w", encoding="utf-8") as f:
         try:
-            rc = subprocess.run([sys.executable, str(h / "run.py")], cwd=h, env=env, stdout=f,
-                                stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+            rc = subprocess.run(beside_the_app([sys.executable, str(h / "run.py")]), cwd=h, env=env,
+                                stdout=f, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
                                 timeout=300).returncode
         except subprocess.TimeoutExpired:
             rc = 124

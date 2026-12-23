@@ -23,17 +23,13 @@ set -euo pipefail
 WORKFLOW="${1:?workflow name}"
 TARGET="${2:?target: gh:issue:<n>, gh:pr:<n>, or a path}"
 
-ROOT="$(git rev-parse --show-toplevel)"
+# shellcheck source=factory/git.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git.sh"        # ROOT, and `git` through factory/safegit.py
 cd "$ROOT"
 
 # See factory/state.py. Every `python` in this script writes text that ends up on a pull
 # request or an issue, and the default codepage on Windows mangles it silently.
 export PYTHONIOENCODING=utf-8
-
-# No git hook runs from here. A repo with husky sets a RELATIVE core.hooksPath, so the
-# commit below would run the hook out of the worktree, which is code the node just wrote,
-# outside every sandbox. The gate checks the same tree, in its jail.
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 
 # Everything project-specific lives in one file. If you are about to hardcode a path or
 # a command anywhere below this line, put it in config.sh instead.
@@ -331,6 +327,17 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
   log "NODE_OK $name"
 }
 
+# A node can leave a git repository inside its worktree, and git would then run that
+# repository's configuration. safegit.py refuses every command there; this says so up front,
+# because `git status` refused reads as "the node changed nothing".
+refuse_nested_repository() {   # refuse_nested_repository <worktree>
+  local why
+  why="$(python factory/safegit.py check-tree "$1" 2>&1)" && return 0
+  rm -rf "$1"
+  git worktree prune >/dev/null 2>&1 || true
+  escalate "$why"
+}
+
 # Make a worktree path usable, whatever state a previous run left it in.
 #
 # `git worktree remove --force` can drop git's record and still leave the directory on
@@ -386,11 +393,14 @@ fi
 # FACTORY_RULES.md 5.2. It mattered when this repo was local-only and it matters more
 # now: a `git add -A` that sweeps up a token no longer publishes it to a disk, it
 # publishes it to a remote, and the remote keeps it after the delete.
+#
+# The holdout first: on a machine with no jail this one says so, and every other check that
+# asks git a question would only fail.
+HOLDOUT_CHECK="$(python factory/isolation.py check "$BASE" 2>&1)" || escalate "PREFLIGHT: $HOLDOUT_CHECK"
+log "$HOLDOUT_CHECK"
 for f in $FACTORY_SECRET_FILES; do
   git check-ignore -q "$f" || escalate "PREFLIGHT: $f is not gitignored; a git add -A would publish it"
 done
-HOLDOUT_CHECK="$(python factory/isolation.py check "$BASE" 2>&1)" || escalate "PREFLIGHT: $HOLDOUT_CHECK"
-log "$HOLDOUT_CHECK"
 log "PREFLIGHT_OK backend=$([ "$GH" -eq 1 ] && echo github || echo files) base=$BASE"
 
 case "$WORKFLOW" in
@@ -490,6 +500,7 @@ case "$WORKFLOW" in
     # work. The first real headless lap did exactly that -- every node reported OK, the
     # guard correctly saw 2 files and 30 lines, and the branch ended up empty. Driving the
     # lap by hand had hidden it, because a human commits without being told to.
+    refuse_nested_repository "$WT"
     if [ -z "$(git -C "$WT" status --porcelain)" ]; then
       git worktree remove "$WT" --force >/dev/null 2>&1 || true
       # Denials are the usual CAUSE of an empty diff, so they are reported alongside it
@@ -511,7 +522,8 @@ case "$WORKFLOW" in
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
            escalate "protected-path guard failed (FACTORY_RULES.md 6.1) - auto-reject, no fix attempt"; }
 
-    # In the jail, because the tests it runs are the node's. The holdout runs after it.
+    # In the jail, because the tests it runs are the node's. The holdout runs after it. Both on
+    # a copy that is deleted when they end, so nothing they write is in $WT for the judge.
     if ! python factory/isolation.py gate "$WT" -- $FACTORY_VALIDATE_CMD > "$RUNDIR/gate.log" 2>&1; then
       log "GATE_RED - the independent validator gets it anyway; the fix node works from its findings"
       tail -20 "$RUNDIR/gate.log" | sed 's/^/    /'
@@ -686,11 +698,6 @@ case "$WORKFLOW" in
 
     python factory/isolation.py gate "$WT" -- $FACTORY_VALIDATE_CMD >> "$RUNDIR/gate.log" 2>&1 || log "GATE_RED"
 
-    # The app under the holdout saw its inputs and could write them into this tree, and the
-    # judge reads this tree next. Back to what was committed.
-    git -C "$WT" clean -ffdxq && git -C "$WT" reset -q --hard \
-      || escalate "could not clean $WT after the gate, so the judge would read what the app under test left there"
-
     git diff "$BASE...$CHECKOUT" > "$RUNDIR/diff.patch"
     git log --format='%h %s' "$BASE..$CHECKOUT" > "$RUNDIR/commits.txt"
     log "DIFF_RENDERED $(wc -l < "$RUNDIR/diff.patch") lines -> $RUNDIR/diff.patch"
@@ -740,6 +747,7 @@ case "$WORKFLOW" in
         "Read,Glob,Grep,Edit,Write,Bash($FACTORY_VALIDATE_QUICK)" ) \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true; escalate "fix node failed"; }
 
+    refuse_nested_repository "$WT"
     if [ -z "$(git -C "$WT" status --porcelain)" ]; then
       git worktree remove "$WT" --force >/dev/null 2>&1 || true
       escalate "the fix node changed nothing; the finding is not addressed by an empty diff"
@@ -747,7 +755,8 @@ case "$WORKFLOW" in
     git -C "$WT" add -A
     git -C "$WT" commit -q -m "fix: address validator findings (attempt $((ATTEMPTS + 1))) (#$ISSUE_NUM)"
     if [ "$GH" -eq 1 ]; then
-      git -C "$WT" push -q origin "HEAD:$BRANCH" || escalate "could not push the fix"
+      # From the root checkout: nothing that uses your credentials starts in a node's tree.
+      git push -q origin "$BRANCH" || escalate "could not push the fix"
     fi
 
     git worktree remove "$WT" --force >/dev/null 2>&1 || true

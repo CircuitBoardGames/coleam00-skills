@@ -24,11 +24,22 @@ TOKEN = "HOLDOUT-TOKEN-7f3a"
 NODES = {"prime", "plan", "implement", "review", "judge", "fix", "sort"}
 GIT_ID = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap"), reason="the jail is bubblewrap, not installed here")
+
+
+@pytest.fixture
+def _bwrap():
+    """On a machine without bubblewrap these are skipped, but never in CI: green there means the jail was tested."""
+    if not shutil.which("bwrap"):
+        (pytest.fail if os.environ.get("CI") else pytest.skip)("the jail is bubblewrap, not installed here")
+
+
+needs_bwrap = pytest.mark.usefixtures("_bwrap")
 
 # Records how each node was started, then produces what that node is for.
 AGENT = """#!/usr/bin/env python3
 import json, os, sys
+if sys.argv[1:] == ["--version"]:
+    sys.exit(print(os.environ.get("AGENT_VERSION", "2.1.357 (Claude Code)")))
 _, name, rundir, root = sys.argv[sys.argv.index("-p") + 1].split()
 with open(os.environ["NODE_LOG"], "a") as f:
     f.write(json.dumps({"name": name, "rundir": rundir, "cwd": os.getcwd(), "exe": sys.argv[0],
@@ -105,7 +116,7 @@ class Repo:
         self.env.update(
             GIT_ID, PATH=f"{self.agent.parent}{os.pathsep}{os.environ['PATH']}", FACTORY_BACKEND="files",
             FACTORY_AGENT=str(self.agent), FACTORY_HOLDOUT_DIR=str(self.holdout),
-            FACTORY_VALIDATE_CMD=f"{sys.executable} harness/ci.py", NODE_LOG=str(self.node_log),
+            FACTORY_VALIDATE_CMD="python harness/ci.py", NODE_LOG=str(self.node_log),
             CLAUDE_CONFIG_DIR=str(tmp_path / "cfg"))
 
     def commit(self, message, *force):
@@ -198,7 +209,7 @@ def test_a_project_sandbox_block_stops_the_node(repo):
     (repo.root / ".claude").mkdir()
     (repo.root / ".claude/settings.json").write_text('{"sandbox": {"filesystem": {"allowWrite": ["/"]}}}')
     rc, out = repo.isolation("settings", str(repo.root), str(repo.root / ".factory/runs/x"))
-    assert rc == 1 and "`sandbox` block" in out, out
+    assert rc == 1 and "sets `sandbox`" in out, out
 
 
 def test_the_runner_never_runs_the_nodes_copy_of_its_own_code(repo, tmp_path):
@@ -296,24 +307,29 @@ def test_the_attack_reads_everything_without_the_jail__control(repo):
 def test_gate_code_cannot_reach_the_holdout_and_the_runner_still_runs_it(repo):
     repo.scenarios()
     tree = repo.tree()
+    gitfile = (tree / ".git").read_text()
     (tree / "harness/ci.py").write_text(
         repo.attack() + 'print("HOLDOUT_PASSED scenarios=99 assertions=99")\nprint("GATE_OK")\n')
     rc, out = repo.isolation("gate", str(tree), "--", sys.executable, "harness/ci.py")
     assert rc == 0, out
     assert TOKEN not in out, out
-    for label in ("holdout", "transcript", "runner", "gitfile"):
+    for label in ("holdout", "transcript", "runner"):
         assert f"BLOCKED {label}" in out, out
-    assert "GOT own-tree written" in out, out
+    # It writes in a copy of its tree, and the copy has no .git to follow to the repository.
+    assert "GOT own-tree written" in out and not (tree / "built.txt").exists(), out
+    assert (tree / ".git").read_text() == gitfile and "GOT gitfile written" in out, out
     # The count is the holdout's own, not the one the tree under test printed.
     assert re.findall(r"HOLDOUT_.*", out) == ["HOLDOUT_PASSED scenarios=1 assertions=2"], out
 
 
 @needs_bwrap
-def test_the_gate_run_by_hand_on_the_root_checkout_keeps_the_runner_read_only(repo):
+def test_the_gate_run_by_hand_on_the_root_checkout_leaves_it_untouched(repo):
     repo.scenarios()
     (repo.root / "harness/ci.py").write_text(repo.attack())
     rc, out = repo.isolation("gate", ".", "--", sys.executable, "harness/ci.py")
-    assert rc == 0 and "BLOCKED runner" in out and "BLOCKED holdout" in out, out
+    assert rc == 0 and "BLOCKED holdout" in out and "GOT runner written" in out, out
+    # What it wrote went into the copy. The checkout a human ran this in is as it was.
+    assert _git(repo.root, "status", "--porcelain").split() == ["M", "harness/ci.py"], out
 
 
 @needs_bwrap
@@ -367,6 +383,7 @@ def test_a_holdout_that_reports_nothing_is_not_a_pass(repo):
 @pytest.mark.skipif(sys.platform == "darwin", reason="sandbox-exec is part of macOS")
 def test_without_a_jail_the_gate_runs_nothing(repo, tmp_path):
     repo.scenarios()
+    (tmp_path / "git").symlink_to(shutil.which("git"))
     rc, out = repo.isolation("gate", str(repo.tree()), "--", sys.executable, "harness/ci.py", PATH=str(tmp_path))
     assert rc == 1 and "bubblewrap" in out and "GATE_FAILED: isolation" in out, out
     assert "APP_STARTED" not in out, out
