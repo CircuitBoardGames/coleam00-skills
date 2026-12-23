@@ -114,6 +114,7 @@ Rejected outright with no fix attempt; the PR closes and the issue escalates.
 **CI and repo config:** `.github/**`
 **Infrastructure:** `Dockerfile*`, `docker-compose*.yml`, `deploy/**`, `infra/**`,
   `*.service`, `*.timer`, `<platform config>`
+**Agent settings:** `.claude/settings*.json` - they can loosen the sandbox every node runs in
 **Secrets and auth:** `.env*`, `<agent/tool config holding a token>`, `secrets.*`,
   `credentials.*`, `<the auth module>`
 **Security invariants:** `<the file defining the limit>`, `<CORS/CSRF/auth middleware>`
@@ -218,6 +219,13 @@ issue + the governance files read from the base branch).
 **The validator must NOT read:** the implementation plan; the builder's notes,
 rationale or design docs; prior comments by the builder; any artifact from the run
 that produced the PR; commit messages beyond their plain title.
+
+**The holdout is outside this repository and in no git history.** It lives at
+`FACTORY_HOLDOUT_DIR`, and a workflow refuses to start when that path is inside the repo or
+tracked. Every node runs in a sandbox that denies reads of it. Only the runner reads it, after
+the gate, and only counts reach the gate log. Code a node wrote never runs where the holdout
+can be read: not in a node, not in the gate, not as the app the holdout drives. Do not look
+for it, and do not copy a scenario into this repository.
 
 **Cross-workflow state travels only through labels and comments.** No shared
 filesystem, no shared database, no out-of-band messaging.

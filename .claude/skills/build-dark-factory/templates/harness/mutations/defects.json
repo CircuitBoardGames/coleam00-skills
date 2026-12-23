@@ -39,8 +39,8 @@
     "shown to be able to fail. A real build scored 9/9 that way: the number read as",
     "'the gate can fail' when all it meant was 'the unit suite can fail'. The runner",
     "prints the catching rung per defect. If every line says 'by unit', it is not a",
-    "finished set - add one that only an end-to-end assertion would notice, and one",
-    "that only the holdout would."
+    "finished set - add one that only an end-to-end assertion would notice. The holdout",
+    "cannot catch one here: these builds run in the builder's tree, where it is hidden."
   ],
 
   "_scaffold": "SCAFFOLD_EXAMPLE_DELETE_THIS_LINE_WHEN_YOU_WRITE_YOUR_OWN",

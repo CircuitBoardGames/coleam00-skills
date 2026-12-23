@@ -33,7 +33,8 @@ def _run(tmp_path, block_record=False):
     repo = tmp_path / "repo"
     (repo / "factory/prompts").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
-    for name in ("run-workflow.sh", "config.sh", "state.py", "gh_backend.py", "node_failure.py"):
+    for name in ("run-workflow.sh", "config.sh", "state.py", "gh_backend.py", "node_failure.py",
+                 "isolation.py"):
         shutil.copy(FACTORY / name, repo / "factory" / name)
     for node in ("prime", "plan", "implement"):
         (repo / f"factory/prompts/{node}.md").write_text(f"NODE {node} {{{{rundir}}}}\n", encoding="utf-8")

@@ -201,6 +201,14 @@ CASES = [
          "# The factory\n\n**Current autonomy level: 3** - it auto-merges.\n",
          encoding="utf-8")),
 
+    # A holdout in the repository is one `python -c` or `git show` away from every node,
+    # and it used to be what the doctor asked for.
+    ("the holdout is inside the repository", "independence-line",
+     lambda r: (
+         (r / ".factory" / "holdout").mkdir(),
+         (r / ".factory" / "holdout" / "run.py").write_text("pass\n", encoding="utf-8"),
+     )),
+
     # A factory whose gate points at a harness nobody wrote is not a factory. It once
     # audited Clean with 0 FAIL, because every OTHER component was real.
     ("the validate command points at a file that does not exist", "validate-command",
@@ -240,6 +248,19 @@ CASES = [
 # output can be read instead of its source, and a check that cries wolf gets muted,
 # which costs exactly as much trust as a missed failure.
 NEGATIVE_CASES = [
+    # Outside the repository is where the holdout belongs, so level 3 is allowed there.
+    ("level 3 with the holdout outside the repository", "independence-line",
+     lambda r: (
+         (r / "FACTORY.md").write_text(
+             "# The factory\n\n**Current autonomy level: 3** - it auto-merges.\n",
+             encoding="utf-8"),
+         (r.parent / "holdout").mkdir(),
+         (r.parent / "holdout" / "run.py").write_text("pass\n", encoding="utf-8"),
+         (r / "factory" / "config.sh").write_text(
+             f'FACTORY_HOLDOUT_DIR="${{FACTORY_HOLDOUT_DIR:-{r.parent}/holdout}}"\n',
+             encoding="utf-8"),
+     )),
+
     # The scar: `pr-review-scope` was reached only from the implement workflow - the
     # builder reviewing its own work, which is entitled to read the plan it just wrote -
     # and the doctor FAILed a repo whose holdout was intact.

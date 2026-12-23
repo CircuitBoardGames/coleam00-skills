@@ -15,7 +15,8 @@
 # triage
 
 Sort the issue in `{{issue}}` against `MISSION.md`. Read `MISSION.md` and
-`FACTORY_RULES.md` from the repository root.
+`FACTORY_RULES.md` from the repository root, `{{root}}`. You start in the run directory, and
+every path below that is not absolute is relative to that root.
 
 You classify. You do not change any state yourself and you do not touch the issue. Write
 one file - `{{rundir}}/triage.json` - and stop. `factory/run-workflow.sh` applies it

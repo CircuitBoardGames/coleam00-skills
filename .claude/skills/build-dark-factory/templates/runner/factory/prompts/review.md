@@ -16,6 +16,9 @@
 
 Run the `piv-review-changes` skill over the diff, then write the PR record.
 
+You start in the run directory. Every path below that is not absolute is relative to the
+repository root, `{{root}}`.
+
 You rubber-stamp this when the gate is green and the diff is small, which is most of the
 time - so it goes autonomous early. It is still worth running, because it is the only node
 that reads the diff *as code* rather than as a set of markers.

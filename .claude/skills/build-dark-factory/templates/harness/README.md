@@ -61,11 +61,9 @@ megabytes and nothing else in this scaffold will tell you it is missing until ga
 
 **Where the browser wrapper lives is a real decision.** The holdout's rule 2 is *duplicate,
 do not import*, with a carve-out for `appproc.py` because starting a process is not an
-assertion. A browser wrapper is exactly that kind of driver code, but the natural place to
-put it is `harness/e2e.py` - the **builder's** side of the wall. Put it in its own module
-next to `appproc.py` and import it from both sides under the same carve-out. Leaving it in
-`e2e.py` and importing that from the holdout hands the builder edit rights over the thing
-that judges it.
+assertion. The carve-out is a COPY next to the scenarios, not an import: an import runs the
+builder's edit of it in the one process that can read the holdout. A browser wrapper is the
+same kind of driver code. Put it in its own module next to `appproc.py` and copy both.
 
 **`references/validation-harness.md` describes a rung 5, "visual / screenshot judging",
 that this scaffold does not implement.** Screenshots you capture are artifacts nobody
@@ -80,7 +78,8 @@ than scoring a perfect run against anchors it never found.
 
 ```bash
 cp -r templates/harness            <repo>/harness          # the checks the builder MAY read
-cp -r templates/harness/holdout    <repo>/.factory/holdout # the ones it MAY NOT
+cp -r templates/harness/holdout/.  "$FACTORY_HOLDOUT_DIR"/ # the ones it MAY NOT. Outside <repo>
+cp    templates/harness/appproc.py "$FACTORY_HOLDOUT_DIR"/ # their own copy of the driver
 cp    templates/harness/locks/floor.json <repo>/.factory/locks/floor.json
 rm -rf <repo>/harness/holdout <repo>/harness/locks         # they have moved
 ```
@@ -96,28 +95,33 @@ harness/
     run.py           break the software on purpose, require the gate to notice
     defects.json     the defect set. PROTECTED
 .factory/
-  holdout/run.py     assertions the builder cannot read. PROTECTED
   locks/floor.json   the ratchet. PROTECTED
+
+$FACTORY_HOLDOUT_DIR   outside the repo, committed nowhere
+  run.py             assertions the builder cannot read
+  appproc.py         a copy, so the builder cannot edit the one that runs here
+  last-run.log       what failed, for you. The gate log only gets the counts
 ```
 
-`harness/` is readable by the builder; `.factory/holdout/` is blocked by
-`--disallowedTools` on every node and by `guard.py` as a protected path. **Putting a
-holdout scenario in `harness/` silently deletes the independence property** - it still
-runs, it still passes, and it stops being evidence.
+`harness/` is readable by the builder. The holdout is not: `factory/isolation.py` hides it
+from every node and from the gate, and the runner refuses to start if it is in the repo or in
+git. **Putting a holdout scenario in `harness/` silently deletes the independence property** -
+it still runs, it still passes, and it stops being evidence.
 
 ---
 
 ## It runs before you edit it
 
 ```bash
-python harness/ci.py            # the whole gate
+python harness/ci.py            # the whole gate below the independence line
+python factory/isolation.py gate . -- python harness/ci.py   # that gate, then the holdout
 python harness/ci.py --quick    # the subset an implementing node runs on itself
 python harness/mutations/run.py # prove the gate can fail
 ```
 
 Out of the box, against a small HTTP service, that produces `STATIC_OK`,
-`UNIT_PASSED tests=N`, `APP_STARTED`, `E2E_PASSED steps=5`, `HOLDOUT_PASSED`,
-`MUTATIONS_CAUGHT`, `GATE_OK`. **Every assertion in it is a worked example and all of
+`UNIT_PASSED tests=N`, `APP_STARTED`, `E2E_PASSED steps=5`, `MUTATIONS_CAUGHT`, `GATE_OK`,
+and `HOLDOUT_PASSED` from the second command. **Every assertion in it is a worked example and all of
 them should be deleted.**
 
 ## What to write, in order
@@ -126,7 +130,7 @@ them should be deleted.**
 Assert what a *user would notice*, not a status code: `200 OK` is not evidence the page
 said the right thing. Count the assertions; the gate compares that count to a floor.
 
-**2. `.factory/holdout/run.py` - the same product, composed.** Written *before* the work,
+**2. `$FACTORY_HOLDOUT_DIR/run.py` - the same product, composed.** Written *before* the work,
 never shown to the builder, duplicating rather than importing so a refactor cannot
 re-couple it. The dominant real failure is not cheating - it is **feature isolation**,
 components individually correct that never work together. Unit tests test features in

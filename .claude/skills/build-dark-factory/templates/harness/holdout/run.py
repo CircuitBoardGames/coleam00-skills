@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""HOLDOUT SCENARIOS. Copy to `.factory/holdout/run.py`, NOT into `harness/`.
+"""HOLDOUT SCENARIOS. Copy to `$FACTORY_HOLDOUT_DIR/run.py`, NOT into the repository.
 
-    .factory/holdout/run.py      <- here. The builder cannot read this directory.
+    $FACTORY_HOLDOUT_DIR/run.py  <- here, outside the repo, with a copy of appproc.py.
     harness/                     <- NOT here. The builder reads everything in harness/.
+    .factory/holdout/            <- NOT here either. The runner refuses to start.
 
 WHY THE PATH IS THE POINT
 
@@ -11,12 +12,17 @@ checks, run them, and iterate until they are green. Given enough attempts it wil
 them - which is exactly what you asked for, and exactly why passing them proves less than
 it feels like it does.
 
-These assertions are different only because the builder never sees them. The runner
-passes `--disallowedTools Read/Glob/Grep(.factory/holdout/**)` to every node, and
-`guard.py` treats this directory as protected so no PR can edit it. That is the whole
-independence argument, and it is the only honest reason to merge code nobody read.
+These assertions are different only because the builder never sees them. Every node's
+sandbox denies reads of this directory, the gate that runs the builder's tests runs where it
+does not exist, and it is in no git history. `factory/isolation.py` does all three, and it is
+what runs this file. That is the whole independence argument, and it is the only honest
+reason to merge code nobody read.
 
 THE RULES, and they are short:
+
+  0. **Start the code under test only through `make_driver`.** This process can read the
+     scenarios; the driver starts the app where they are not there. Importing the product
+     here, or running it with your own `subprocess`, hands them to the builder's code.
 
   1. **Write these BEFORE the work.** A scenario written after seeing the implementation
      is a description of the implementation.
@@ -35,16 +41,17 @@ scenario and a passed scenario are indistinguishable without one.
 from __future__ import annotations
 
 import json
+import os
 import sys
-from pathlib import Path
 
-# The DRIVER is shared (starting a process is not an assertion); the SCENARIOS are not.
-# Rule 2 is about assertion helpers - duplicate those - not about process management.
-_HARNESS = Path(__file__).resolve().parent.parent.parent / "harness"
-sys.path.insert(0, str(_HARNESS))
-from appproc import make_driver                                # noqa: E402
+# appproc.py is COPIED next to this file, not imported from the repo: the builder can edit
+# the one in harness/, and an import would run that edit in here.
+if not os.environ.get("FACTORY_APP_JAIL"):
+    sys.exit("run this through `python factory/isolation.py gate`, which supplies the jail "
+             "the app under test is started in")
+from appproc import ROOT, make_driver                          # noqa: E402
 
-CONFIG = json.loads((_HARNESS / "harness.config.json").read_text(encoding="utf-8"))
+CONFIG = json.loads((ROOT / "harness" / "harness.config.json").read_text(encoding="utf-8"))
 
 ASSERTIONS = 0
 FAILURES: list[str] = []

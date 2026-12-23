@@ -386,9 +386,9 @@ to fit the widget.
 
 | what | proposed default | why it is a default, not a question |
 |---|---|---|
-| **Protected paths** | governance files, `factory/**`, `.factory/locks/**`, `.factory/holdout/**`, `.github/`, `deploy/`, `infra/`, Dockerfiles, auth and rate-limit modules, lockfiles | seed it, then ask what else. Their answer is an addition, not the list |
+| **Protected paths** | governance files, `factory/**`, `.factory/locks/**`, `.claude/settings*.json`, `.github/`, `deploy/`, `infra/`, Dockerfiles, auth and rate-limit modules, lockfiles | seed it, then ask what else. Their answer is an addition, not the list |
 | **Never-committed files** | `.env*`, `*credential*`, `*secret*`, `*.pem`, keys, service accounts | a **different question** from "never edited": being unable to edit a file does not stop `git add -A` publishing one that appears next month. Becomes `FACTORY_SECRET_FILES`, and the pre-flight **refuses to start** until each is git-ignored |
-| **Where the hidden scenarios live** | `.factory/holdout/`, read-blocked per node and guarded on the diff | one right answer, already shipped. Mention the stronger options - a sibling repo, or outside version control on the runner - and take the strongest they will actually maintain. A holdout nobody updates is worse than none |
+| **Where the hidden scenarios live** | `~/.dark-factory/<repo>/holdout`, outside the repo and committed nowhere | the runner refuses anything a node could reach. Ask only which path, and who backs it up. A holdout nobody updates is worse than none |
 | **PR size cap** | 500 lines, 12 files | crude and it works. Unsupervised agents ship 3,000-line PRs, and "nobody can review it" is where a factory stops being auditable even in principle |
 | **Poll interval** | every 30 minutes | slower than feels right. A fast loop multiplies the cost of a mistake before anyone has noticed the mistake |
 | **Concurrency** | one | parallelism is where per-target races live. Earn it after the serial version is boring |
@@ -462,7 +462,7 @@ gate that is green about somebody else's product is worse than no gate:
 | from | you write | answer that produces it |
 |---|---|---|
 | `harness/e2e.py` | the journey, asserted | R1.1 |
-| `.factory/holdout/run.py` | composed scenarios the builder cannot read | R2.5a |
+| `$FACTORY_HOLDOUT_DIR/run.py` | composed scenarios the builder cannot read | R2.5a |
 | `harness/mutations/defects.json` | the defects that must be caught | R2.5b |
 | `factory/prompts/*.md` | your process, approvals removed | R1.2 |
 

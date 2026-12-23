@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -903,6 +904,34 @@ SCAFFOLD_SENTINEL = "SCAFFOLD_EXAMPLE_DELETE_THIS_LINE_WHEN_YOU_WRITE_YOUR_OWN"
 PROMPT_SENTINEL = "THIS PROMPT IS THE INTERVIEW'S OUTPUT"
 
 
+def _holdout_dir(root: Path) -> Path | None:
+    """FACTORY_HOLDOUT_DIR as factory/config.sh would set it, or None if that is not plain.
+
+    Read as text: the doctor executes nothing it finds in the repo. It knows the shipped
+    default's two expansions, $HOME and the repository's basename, and no other.
+    """
+    value = os.environ.get("FACTORY_HOLDOUT_DIR", "")
+    if not value:
+        cfg = root / "factory" / "config.sh"
+        m = re.search(r'^FACTORY_HOLDOUT_DIR="(?:\$\{FACTORY_HOLDOUT_DIR:-)?(.*?)\}?"\s*$',
+                      read(cfg), re.M) if cfg.is_file() else None
+        value = m.group(1) if m else ".factory/holdout"
+        value = re.sub(r'\$\(basename "\$\(git rev-parse --show-toplevel[^)]*\)"\)',
+                       lambda _: root.name, value)
+        value = re.sub(r"\$\{?HOME\}?", lambda _: os.path.expanduser("~"), value)
+    if "$" in value or "`" in value:
+        return None
+    return Path(os.path.abspath(root / os.path.expanduser(value)))
+
+
+def _scenarios(d: Path | None) -> list[Path]:
+    """Scenario code in a holdout directory. appproc.py is the driver and asserts nothing."""
+    if d is None or not d.is_dir():
+        return []
+    return [p for p in d.rglob("*") if p.is_file() and p.name != "appproc.py"
+            and p.suffix in {".py", ".js", ".ts", ".sh"}]
+
+
 def check_scaffold_edited(root: Path, rep: Report) -> None:
     """Has the user replaced the worked examples with their own?
 
@@ -924,6 +953,8 @@ def check_scaffold_edited(root: Path, rep: Report) -> None:
         body = read(p)
         if SCAFFOLD_SENTINEL in body:
             unedited.append(rel(p, root))
+    unedited += [str(p) for p in _scenarios(_holdout_dir(root))
+                 if root not in p.parents and SCAFFOLD_SENTINEL in read(p)]
     prompts = [rel(p, root) for p in walk(root, {".md"})
                if "prompts" in p.parts and PROMPT_SENTINEL in read(p)]
 
@@ -937,7 +968,7 @@ def check_scaffold_edited(root: Path, rep: Report) -> None:
                 "Replace the assertions, then delete the marker line. A gate that is "
                 "green about the wrong software is worse than no gate",
                 unedited[:6])
-    elif (root / "harness").is_dir() or (root / ".factory" / "holdout").is_dir():
+    elif (root / "harness").is_dir():
         rep.add(OK, "scaffold", "no scaffold examples left in the harness")
 
     if prompts:
@@ -962,10 +993,23 @@ def check_independence_line(root: Path, rep: Report) -> None:
     careful, entirely READABLE harness looks identical to one with a holdout from every
     angle except this one.
     """
-    holdout_dir = root / ".factory" / "holdout"
-    has_holdout = holdout_dir.is_dir() and any(
-        p.suffix in {".py", ".js", ".ts", ".sh"} for p in holdout_dir.rglob("*")
-        if p.is_file())
+    holdout_dir = _holdout_dir(root)
+    has_holdout = bool(_scenarios(holdout_dir))
+    where = str(holdout_dir or "$FACTORY_HOLDOUT_DIR")
+
+    # INSIDE THE REPOSITORY IS NOT HIDDEN, whatever the agent's deny list says: a node with
+    # an interpreter opens the file, and one with `git show` prints it from history. The
+    # runner refuses to start on this (factory/isolation.py); say so before it does.
+    in_repo = [p for d in (root / ".factory" / "holdout", holdout_dir) for p in _scenarios(d)
+               if root in p.parents]
+    if in_repo:
+        rep.add(FAIL, "independence-line",
+                "the holdout is inside the repository, where every node can read it",
+                "move it out, set FACTORY_HOLDOUT_DIR in factory/config.sh to the new "
+                "absolute path, and REWRITE the scenarios: git history still holds these. "
+                "Steps: 'Moving an existing holdout' in templates/runner/README.md",
+                [rel(p, root) for p in in_repo[:3]])
+        has_holdout = False
     mutations = any((root / c).exists() for c in
                     ("harness/mutations", "harness/mutations/run.py", ".factory/mutations"))
     declared, _ = _declared_level(root)
@@ -999,7 +1043,9 @@ def check_independence_line(root: Path, rep: Report) -> None:
             if iso_re.search(read(p)):
                 isolation.append(rel(p, root))
 
-    if has_holdout:
+    if in_repo:
+        pass                                   # said above, and nothing below softens it
+    elif has_holdout:
         rep.add(OK, "independence-line",
                 "holdout scenarios exist outside the builder's reach")
     elif isolation:
@@ -1019,7 +1065,7 @@ def check_independence_line(root: Path, rep: Report) -> None:
                 "and nothing stops its own artifacts reaching the validator. Given enough "
                 "attempts an agent satisfies the checks it can see rather than the thing "
                 "you meant, so nothing here distinguishes working software from software "
-                f"that learned the tests. Write scenarios into {rel(holdout_dir, root)}/ "
+                f"that learned the tests. Write scenarios into {where}/ "
                 f"before raising the dial this far")
     else:
         rep.add(WARN, "independence-line",

@@ -41,7 +41,7 @@ def factory(tmp_path):
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    for name in ("orchestrator.sh", "run-workflow.sh", "config.sh"):
+    for name in ("orchestrator.sh", "run-workflow.sh", "config.sh", "isolation.py"):
         shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / ".gitignore").write_text(".env\nsecrets.json\ncredentials.json\n", encoding="utf-8")
     (repo / "factory/state.py").write_text(STATE.format(target=TARGET), encoding="utf-8")

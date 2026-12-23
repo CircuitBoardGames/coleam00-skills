@@ -33,8 +33,8 @@ the whole gate. The layout that goes with the convention:
 ```
 harness/          the checks. The builder CAN read and run these
   ci.py           the entrypoint: runs everything, prints markers, exits non-zero on failure
+$FACTORY_HOLDOUT_DIR  assertions the builder CANNOT read. Outside the repo (factory/isolation.py)
 .factory/
-  holdout/        assertions the builder is BLOCKED from reading (--disallowedTools)
   locks/          thresholds and floors a human set. Protected
   runs/           per-run artifacts. Gitignored
 ```
@@ -218,16 +218,18 @@ A prompt saying "do not read the plan" is not enforcement. Stack these instead:
 
 ### Where holdout scenarios live
 
-In increasing order of strength:
+Outside every repository the nodes can reach, in no git history, at `FACTORY_HOLDOUT_DIR`. The
+shipped runner accepts nothing else, because the weaker places were tried:
 
-| Location | Strength | Cost |
-|---|---|---|
-| a directory the builder's tool config excludes from context | weak - one config edit away | free |
-| a sibling repo the validator checks out and the builder never does | strong | a second repo to maintain |
-| outside version control, on the runner only | strongest | they are invisible, so they rot silently |
+| Location | What reads it |
+|---|---|
+| a directory in the repo, behind the agent's deny list | `python -c`, `git show`, and any test the builder writes, which the gate then runs |
+| a sibling repo | its history, which nothing hides |
+| outside version control, read-denied to every node and hidden from the gate | the runner |
 
-Pick the strongest the user will actually maintain. A holdout nobody updates stops
-covering new behaviour without ever announcing that it stopped.
+The cost is that they are invisible, so they rot silently and nothing backs them up. A holdout
+nobody updates stops covering new behaviour without ever announcing that it stopped. Put a
+review of it, and a backup, on somebody's calendar.
 
 **Write them before the work, not after.** A scenario written after seeing the
 implementation is a description of the implementation.

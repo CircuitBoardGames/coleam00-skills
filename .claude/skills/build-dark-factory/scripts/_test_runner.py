@@ -226,7 +226,7 @@ def build_pristine(dest: Path) -> Path:
     gi = RUNNER_SRC / ".gitignore"
     shutil.copy(gi, dest / ".gitignore") if gi.exists() else (dest / ".gitignore").write_text(
         ".factory/runs/\n.worktrees/\n", encoding="utf-8")
-    for d in ("issues", ".factory/prs", ".factory/locks", ".factory/holdout",
+    for d in ("issues", ".factory/prs", ".factory/locks",
               ".factory/fixture", "harness", "docs"):
         (dest / d).mkdir(parents=True, exist_ok=True)
 
@@ -252,8 +252,7 @@ A fixture. It exists so the machinery can be exercised without paying for a mode
     f.write("FACTORY_RULES.md", """# Factory Rules
 
 ## 5. Protected files
-`MISSION.md`, `FACTORY_RULES.md`, `CLAUDE.md`, `.factory/locks/**`, `.factory/holdout/**`,
-`factory/**`
+`MISSION.md`, `FACTORY_RULES.md`, `CLAUDE.md`, `.factory/locks/**`, `factory/**`
 
 ## 7. Escalation
 Touch `.factory/STOP` in the repo root to halt the dispatcher.
@@ -287,12 +286,14 @@ print("GATE_OK mode=full", flush=True)
     # the runner just rendered, then runs whatever that test scripted for that node.
     f.write("factory/stub-agent.sh", """#!/usr/bin/env bash
 # Stands in for the coding agent. Deterministic, free, and scriptable per node.
-P="$(ls -t .factory/runs/*/nodes/*.prompt.md 2>/dev/null | head -1)"
+# Fixtures and run directories are the root checkout's; a node's cwd is not always that.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+P="$(ls -t "$ROOT"/.factory/runs/*/nodes/*.prompt.md 2>/dev/null | head -1)"
 if [ -n "$P" ]; then
   NODE="$(basename "$P" .prompt.md)"
   RUNDIR="$(dirname "$(dirname "$P")")"
-  if [ -f ".factory/fixture/$NODE.sh" ]; then
-    bash ".factory/fixture/$NODE.sh" "$RUNDIR" "$NODE" >&2 || {
+  if [ -f "$ROOT/.factory/fixture/$NODE.sh" ]; then
+    bash "$ROOT/.factory/fixture/$NODE.sh" "$RUNDIR" "$NODE" >&2 || {
       echo "{\\"result\\":\\"stub node refused\\",\\"total_cost_usd\\":0}"; exit 1; }
   fi
 fi
@@ -1423,7 +1424,7 @@ MUTATIONS = [
     # --- green because a check did not run, rather than because it passed.
     Mutation(
         "holdout-absence-is-silent", "ci.py",
-        'print("HOLDOUT_ABSENT no .factory/holdout/run.py - NOTHING above the "',
+        'print("HOLDOUT_ABSENT from this process - run through factory/isolation.py for the "',
         'print("" or ("holdout absent" and "") or "", end="") or print("QUIET_ABSENT "',
         "a gate with no holdout said nothing about it, so every check in it was one the "
         "builder could read and iterate against -- and it read as fully green",

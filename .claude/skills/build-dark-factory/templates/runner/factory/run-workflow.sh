@@ -15,8 +15,8 @@
 # that was never wired up. Nothing executed them, so they drifted -- and what they drifted
 # into was a `deny_paths: .factory/holdout/**` entry that made the holdout read-block look
 # enforced when the only thing enforcing it was a sentence in a prompt. A stale spec that
-# invents a safety property is worse than no spec. The YAMLs are deleted and the deny is
-# now real, below, via --disallowedTools.
+# invents a safety property is worse than no spec. The YAMLs are deleted, and the wall is
+# now real: factory/isolation.py.
 
 set -euo pipefail
 
@@ -29,6 +29,11 @@ cd "$ROOT"
 # See factory/state.py. Every `python` in this script writes text that ends up on a pull
 # request or an issue, and the default codepage on Windows mangles it silently.
 export PYTHONIOENCODING=utf-8
+
+# No git hook runs from here. A repo with husky sets a RELATIVE core.hooksPath, so the
+# commit below would run the hook out of the worktree, which is code the node just wrote,
+# outside every sandbox. The gate checks the same tree, in its jail.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 
 # Everything project-specific lives in one file. If you are about to hardcode a path or
 # a command anywhere below this line, put it in config.sh instead.
@@ -46,6 +51,9 @@ command -v factory_notify >/dev/null 2>&1 || factory_notify() {
 }
 
 AGENT="$FACTORY_AGENT"
+# A path is resolved HERE, against this checkout. Left relative, each node resolved it
+# against its own worktree and ran the copy the previous node could have rewritten.
+case "$AGENT" in /*) ;; */*) AGENT="$ROOT/$AGENT" ;; esac
 MODEL_PREMIUM="$FACTORY_MODEL_PREMIUM"
 MODEL_CHEAP="$FACTORY_MODEL_CHEAP"
 # Sized from measured laps. The first genuinely
@@ -216,13 +224,17 @@ materialise() {         # materialise <issue-target>
 # the previous node's context inherits the previous node's reasoning, and the whole
 # holdout argument (FACTORY_RULES.md 9) rests on some nodes not having seen it.
 #
-# HOLDOUT_DENY is passed to every node. The builder must not READ the assertions it is
-# judged against, and until now that was a sentence in a prompt: the deny list lived in
-# factory/workflows/*.yaml, which nothing executed. guard.py blocked holdout WRITES on
-# the committed diff, so the wall was real in one direction and imaginary in the other.
-# A node with Read+Glob+Grep could open .factory/holdout/e2e.py and write code aimed at
-# the exact assertions. --disallowedTools is enforced by the agent, not by the prompt.
-HOLDOUT_DENY="Read($FACTORY_HOLDOUT_DIR/**) Glob($FACTORY_HOLDOUT_DIR/**) Grep($FACTORY_HOLDOUT_DIR/**)"
+# EVERY NODE RUNS IN CLAUDE CODE'S SANDBOX, under the settings factory/isolation.py prints:
+# reads of the holdout denied, no retry outside the sandbox, no network. There is one call
+# to the agent in this file and it is in here, so a node cannot be added without them.
+#
+# This used to be a deny list on the Read, Glob and Grep tools. An interpreter or
+# `git show` read straight past it, and `Glob(path)` and `Grep(path)` match nothing at all.
+#
+# `--setting-sources project` leaves out the operator's own settings, whose lists would
+# merge into these and loosen them; the project's CLAUDE.md and skills still load. MCP
+# servers run outside the sandbox, so none are started. `--add-dir` is the run directory
+# and not the repository: a node that can write factory/ is one the runner then executes.
 
 node() {                # node <name> <model> <prompt-file> <allowed-tools>
   local name="$1" model="$2" prompt="$3" tools="$4"
@@ -239,6 +251,7 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
            -e "s|{{prfile}}|${PRFILE:-}|g" \
            -e "s|{{attempts}}|${ATTEMPTS:-0}|g" \
            -e "s|{{rundir}}|$RUNDIR|g" \
+           -e "s|{{root}}|$ROOT|g" \
            -e "s|{{findings}}|${FINDINGS:-}|g" \
            -e "s|{{gatelog}}|${FINDINGS_LOG:-}|g" \
            -e "s|{{quick}}|$FACTORY_VALIDATE_QUICK|g" \
@@ -263,13 +276,21 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
     return 1
   fi
 
-  # shellcheck disable=SC2086 -- HOLDOUT_DENY is a deliberate word list, not one argument.
+  local settings
+  if ! settings="$(python "$ROOT/factory/isolation.py" settings "$PWD" "$RUNDIR")"; then
+    echo "$name: $settings" > "$RUNDIR/NODE_FAILURE"
+    log "NODE_FAILED $name -- $settings"
+    return 1
+  fi
+
   if ! "$AGENT" -p "$(cat "$rendered")" \
         --model "$model" \
         --allowedTools "$tools" \
-        --disallowedTools $HOLDOUT_DENY \
+        --settings "$settings" \
+        --setting-sources project \
+        --strict-mcp-config \
         --permission-mode acceptEdits \
-        --add-dir "$ROOT" \
+        --add-dir "$RUNDIR" \
         --max-budget-usd "$MAX_BUDGET" \
         --output-format json \
         > "$RUNDIR/nodes/$name.json" 2> "$RUNDIR/nodes/$name.err"; then
@@ -281,7 +302,10 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
     #
     # Written to a FILE, not a variable: nodes run inside a subshell, so a variable set
     # here never reaches the escalate() that reports it.
-    python factory/node_failure.py "$RUNDIR/nodes/$name.json" "$name" "$MAX_BUDGET" \
+    #
+    # $ROOT's copy, by path. The node's cwd is its worktree, so `factory/node_failure.py`
+    # was the copy the node could have just rewritten, run outside its sandbox.
+    python "$ROOT/factory/node_failure.py" "$RUNDIR/nodes/$name.json" "$name" "$MAX_BUDGET" \
       > "$RUNDIR/NODE_FAILURE" 2>/dev/null || echo "$name: reason unavailable" > "$RUNDIR/NODE_FAILURE"
     log "NODE_FAILED $(cat "$RUNDIR/NODE_FAILURE")"
     sed 's/^/    /' "$RUNDIR/nodes/$name.err" | tail -20
@@ -298,7 +322,7 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
   # plan node is denied tools on almost every run, asks anyway, works around it and writes
   # a good plan. A denial says a node wanted something it could not have. Whether that
   # mattered is decided by whether the node produced anything, which is checked downstream.
-  python factory/node_failure.py --denials-only "$RUNDIR/nodes/$name.json" "$name" \
+  python "$ROOT/factory/node_failure.py" --denials-only "$RUNDIR/nodes/$name.json" "$name" \
     > "$RUNDIR/nodes/$name.denials" 2>/dev/null || true
   if [ -s "$RUNDIR/nodes/$name.denials" ]; then
     log "NODE_DENIED $(head -c 400 "$RUNDIR/nodes/$name.denials")"
@@ -365,6 +389,8 @@ fi
 for f in $FACTORY_SECRET_FILES; do
   git check-ignore -q "$f" || escalate "PREFLIGHT: $f is not gitignored; a git add -A would publish it"
 done
+HOLDOUT_CHECK="$(python factory/isolation.py check "$BASE" 2>&1)" || escalate "PREFLIGHT: $HOLDOUT_CHECK"
+log "$HOLDOUT_CHECK"
 log "PREFLIGHT_OK backend=$([ "$GH" -eq 1 ] && echo github || echo files) base=$BASE"
 
 case "$WORKFLOW" in
@@ -485,7 +511,8 @@ case "$WORKFLOW" in
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
            escalate "protected-path guard failed (FACTORY_RULES.md 6.1) - auto-reject, no fix attempt"; }
 
-    if ! ( cd "$WT" && $FACTORY_VALIDATE_CMD > "$RUNDIR/gate.log" 2>&1 ); then
+    # In the jail, because the tests it runs are the node's. The holdout runs after it.
+    if ! python factory/isolation.py gate "$WT" -- $FACTORY_VALIDATE_CMD > "$RUNDIR/gate.log" 2>&1; then
       log "GATE_RED - the independent validator gets it anyway; the fix node works from its findings"
       tail -20 "$RUNDIR/gate.log" | sed 's/^/    /'
     fi
@@ -503,9 +530,15 @@ case "$WORKFLOW" in
     # that (the `-s "$PRFILE"` check below), but a node starved of a read-only command it
     # needs fails somewhere downstream of the denial, and the escalation names the
     # symptom. `git fetch` is deliberately NOT here: it mutates refs.
-    node review "$MODEL_CHEAP" "$ROOT/factory/prompts/review.md" \
-        "Read,Glob,Grep,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git status:*),Write" \
+    #
+    # Its working directory is the RUN directory: a node can write its own, and this
+    # checkout holds the runner. git and CLAUDE.md are both found from a subdirectory.
+    ( PRFILE="$RUNDIR/pr.md"; cd "$RUNDIR"
+      node review "$MODEL_CHEAP" "$ROOT/factory/prompts/review.md" \
+        "Read,Glob,Grep,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git status:*),Write" ) \
         || escalate "review node failed"
+    [ "$PRFILE" = "$RUNDIR/pr.md" ] || [ ! -s "$RUNDIR/pr.md" ] \
+      || { mkdir -p "$(dirname "$PRFILE")" && cp "$RUNDIR/pr.md" "$PRFILE"; }
     [ -s "$PRFILE" ] || escalate "the review node wrote no PR record at $PRFILE"
 
     # ASSERT THE SHAPE, not just the presence. `-s` only proves the node wrote SOMETHING.
@@ -651,7 +684,12 @@ case "$WORKFLOW" in
            python factory/state.py set "$TARGET" state=rejected || true
            escalate "protected-path guard failed on the branch under review"; }
 
-    ( cd "$WT" && $FACTORY_VALIDATE_CMD ) >> "$RUNDIR/gate.log" 2>&1 || log "GATE_RED"
+    python factory/isolation.py gate "$WT" -- $FACTORY_VALIDATE_CMD >> "$RUNDIR/gate.log" 2>&1 || log "GATE_RED"
+
+    # The app under the holdout saw its inputs and could write them into this tree, and the
+    # judge reads this tree next. Back to what was committed.
+    git -C "$WT" clean -ffdxq && git -C "$WT" reset -q --hard \
+      || escalate "could not clean $WT after the gate, so the judge would read what the app under test left there"
 
     git diff "$BASE...$CHECKOUT" > "$RUNDIR/diff.patch"
     git log --format='%h %s' "$BASE..$CHECKOUT" > "$RUNDIR/commits.txt"
@@ -735,8 +773,9 @@ case "$WORKFLOW" in
   triage)
     materialise "$TARGET" || escalate "could not read the issue"
 
-    node sort "$MODEL_CHEAP" "$ROOT/factory/prompts/triage.md" \
-      "Read,Glob,Grep,Write" \
+    # From the run directory, for the reason the review node is.
+    ( cd "$RUNDIR" && node sort "$MODEL_CHEAP" "$ROOT/factory/prompts/triage.md" \
+      "Read,Glob,Grep,Write" ) \
       || escalate "triage node failed"
 
     # THE DECISION IS APPLIED BY CODE, NOT BY THE MODEL. The triage node writes a

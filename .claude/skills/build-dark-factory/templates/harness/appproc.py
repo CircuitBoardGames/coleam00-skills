@@ -38,7 +38,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# The holdout has its own copy of this file, outside the repo, so the tree under test comes
+# from the runner (factory/isolation.py). So does the jail: an argv prefix that starts the
+# app where the holdout does not exist. Both are unset in harness/, which already runs in it.
+ROOT = Path(os.environ.get("FACTORY_APP_ROOT") or Path(__file__).resolve().parent.parent)
+JAIL = shlex.split(os.environ.get("FACTORY_APP_JAIL", ""))
 
 
 class AppDidNotStart(RuntimeError):
@@ -63,7 +67,7 @@ def _argv(cmd: str) -> list[str]:
         found = shutil.which(parts[0])
         if found:
             parts[0] = found
-    return parts
+    return JAIL + parts
 
 
 # --------------------------------------------------------------------------- http
@@ -232,6 +236,11 @@ class LibraryApp:
         self.cfg = cfg.get("library", {})
 
     def __enter__(self) -> "LibraryApp":
+        if JAIL:
+            raise AppDidNotStart(
+                "driver=library imports the code under test into this process, and this "
+                "process can read the holdout. In the holdout, drive a library through a "
+                "command instead: driver=cli with invoke=\"python {args}\"")
         check = self.cfg.get("import_check", "")
         if check:
             p = subprocess.run(_argv(check), cwd=ROOT, capture_output=True, text=True,

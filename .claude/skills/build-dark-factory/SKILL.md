@@ -536,7 +536,7 @@ down to both inventing a "zero tests discovered is not a pass" guard. The plumbi
 determined by the marker contract, not by the app.
 
 **Every assertion in `e2e.py` is a worked example and all of it should be deleted.**
-The same goes for `.factory/holdout/run.py` and `harness/mutations/defects.json`.
+The same goes for `$FACTORY_HOLDOUT_DIR/run.py` and `harness/mutations/defects.json`.
 Each carries a marker line you delete when the content becomes yours, and
 `factory_doctor` **blocks at level 2+** until you do - because a gate that is green
 about the template's sample product is worse than no gate at all.
@@ -576,7 +576,8 @@ deploy, state machine, seven node prompts. Its `README.md` is the install order.
 
 ```bash
 cp -r templates/runner/factory <repo>/factory
-mkdir -p <repo>/.factory/{locks,holdout,runs}
+mkdir -p <repo>/.factory/{locks,runs}
+mkdir -p ~/.dark-factory/<repo>/holdout     # FACTORY_HOLDOUT_DIR: outside the repo, in no git history
 ```
 
 Then three edits, and the third is the real work of this phase:
@@ -599,7 +600,7 @@ copy and the prompts ship as a skeleton with the decisions marked.
 
 If the user has a workflow engine they already run (Archon, a YAML DAG, GitHub Actions,
 an Agent SDK program), the runner is still the reference for *what the nodes must do* -
-the fresh-context boundary, the tool allowlists, the holdout deny, the commit step, the
+the fresh-context boundary, the tool allowlists, the sandbox that hides the holdout, the commit step, the
 gate. Port those properties; do not port the bash.
 
 ## Phase 5. Deployment (component 3)

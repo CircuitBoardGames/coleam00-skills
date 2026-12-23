@@ -26,7 +26,7 @@ in order, running each task's validation command as you go.
    that is a `needs-human` escalation, not a change you make. Most of the protected paths
    are unreachable from this node by construction; this rule covers the rest.
 2. **Never touch a protected file** - governance, `.factory/locks/**`,
-   `.factory/holdout/**`, `factory/**`, `<THE-MUTATION-SET>`, `docs/<YOUR-PRODUCT>.prd.md`.
+   `factory/**`, `<THE-MUTATION-SET>`, `docs/<YOUR-PRODUCT>.prd.md`.
 3. **Never add a dependency.** the core module's dependency policy is in `CLAUDE.md`. A
    dependency in the simulation is a dependency in every soak run.
 4. **Never build beyond what the plan asked for.** No opportunistic refactors, no "while

@@ -226,20 +226,13 @@ def main() -> int:
             return fail("e2e")
         print(f"E2E_PASSED steps={steps}", flush=True)
 
-        # --- 4. holdout ------------------------------------------------------
-        # Assertions the BUILDER cannot read. Everything below the independence line
-        # sits inside the agent's optimisation loop; given enough attempts it satisfies
-        # those rather than the thing you meant.
-        holdout = ROOT / ".factory" / "holdout" / "run.py"
-        if holdout.exists():
-            rc, out = run("holdout", [sys.executable, str(holdout)])
-            if rc != 0:
-                return fail("holdout", out)
-            print(out.strip(), flush=True)
-        else:
-            print("HOLDOUT_ABSENT no .factory/holdout/run.py - NOTHING above the "
-                  "independence line ran. Every check in this gate is one the builder "
-                  "could read and iterate against.", flush=True)
+    # --- 4. holdout ----------------------------------------------------------
+    # NOT RUN FROM HERE, and not found from here either. This file is in the builder's tree
+    # and so are the tests above, so nothing this process starts may be able to read the
+    # scenarios. The runner runs them after this gate: factory/isolation.py.
+    print("HOLDOUT_ABSENT from this process - run through factory/isolation.py for the "
+          "scenarios above the independence line. Every check in this gate is one the "
+          "builder could read and iterate against.", flush=True)
 
     # --- 5. mutations ---------------------------------------------------------
     # NOT INSIDE A MUTATION RUN. The mutation runner copies harness/ into each throwaway

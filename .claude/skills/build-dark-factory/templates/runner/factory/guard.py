@@ -35,8 +35,12 @@ PROTECTED = [
     # raising a floor is a deliberate human commit rather than something a builder can
     # do in the same PR that made the floor inconvenient.
     ".factory/locks/*",
-    # The holdout: the assertions the builder does not get to weaken.
+    # Where the holdout used to live. It is outside the repo now (factory/isolation.py), and
+    # a PR that puts one back is refused like any other protected edit.
     ".factory/holdout/*",
+    # What the agent loads at startup. A `sandbox` block or an allow rule in here loosens the
+    # sandbox every later node runs in.
+    ".claude/settings*.json",
     # The machinery, including this file. factory/* being on its own list is what stops
     # a PR supplying the guard that judges it.
     "factory/*",

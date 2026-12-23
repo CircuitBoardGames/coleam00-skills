@@ -13,7 +13,9 @@
 # --- the agent ---------------------------------------------------------------
 # Whatever is already authenticated on the machine that will run this. Not the best one.
 # The factory shells out to a command and reads an exit code, so this is genuinely
-# swappable in an afternoon - see references/automation.md for each agent's flags.
+# swappable in an afternoon - see references/automation.md for each agent's flags. The part
+# to port with care is the sandbox: node() passes Claude Code's `--settings`, and an agent
+# that ignores it runs with the holdout readable.
 #
 # ONE EXECUTABLE, NO ARGUMENTS. `run-workflow.sh` invokes this as "$AGENT" -p ... , so the
 # whole value is treated as a single command name. `FACTORY_AGENT="npx some-agent"` or
@@ -209,9 +211,22 @@ factory_notify() {              # factory_notify <target> <reason...>
 
 # --- paths -------------------------------------------------------------------
 # The holdout: assertions the builder is blocked from READING, not merely from editing.
-# Enforced with the agent's own deny list, because a sentence in a prompt is not
-# enforcement. Move it to a sibling repo when you want this to be strong.
-FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-.factory/holdout}"
+# An absolute path OUTSIDE this repository and its worktrees, committed nowhere. The runner
+# refuses to start when it is inside the repo or tracked in git (factory/isolation.py), and
+# every node's sandbox denies reads of it. Back it up: git no longer does.
+FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-$HOME/.dark-factory/$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo factory)")/holdout}"
+
+# --- the sandbox every node runs in ------------------------------------------
+# Both empty, and empty is the tightest. Space-separated. Set them HERE and not in
+# .claude/settings.json: the runner refuses a `sandbox` block there.
+#
+# Hosts a node's shell may reach. The quick gate is the only thing in a node that would ask,
+# usually for a package registry. Every host here is somewhere a test can send what it reads.
+FACTORY_NODE_DOMAINS="${FACTORY_NODE_DOMAINS:-}"
+
+# Directories outside the worktree that a node's shell AND the full gate may write, for a
+# build cache such as ~/.cargo or ~/.npm. They must exist already.
+FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 
 # Config files that must be git-ignored before any node that can commit runs. An empty
 # `git check-ignore` result means your next run publishes your key.
@@ -246,9 +261,11 @@ export FACTORY_AGENT \
        FACTORY_MAX_PARALLEL \
        FACTORY_MODEL_CHEAP \
        FACTORY_MODEL_PREMIUM \
+       FACTORY_NODE_DOMAINS \
        FACTORY_NOTIFY_CMD \
        FACTORY_REQUIRED_MARKERS \
        FACTORY_RUNNER \
+       FACTORY_SANDBOX_WRITE \
        FACTORY_SECRET_FILES \
        FACTORY_SIZE_CAP \
        FACTORY_STOP_FILE \

@@ -94,6 +94,7 @@ have a reason not to:
 | `factory/merge.sh` | the merge. Code, never a model |
 | `factory/deploy.sh` | poll, health-check, swap, rollback |
 | `factory/state.py` + `gh_backend.py` | the transition table, and GitHub labels as state |
+| `factory/isolation.py` | the holdout's wall: every node's sandbox settings, and the jail the gate runs in |
 | `factory/tripwire.py` · `cost.py` · `node_failure.py` | holdout tripwire, token instrumentation, why-a-node-failed |
 | `factory/prompts/*.md` | the seven nodes. **The interview's output - rewrite these** |
 
@@ -105,7 +106,8 @@ in a prompt. **A stale spec that invents a safety property is worse than no spec
 the one nobody runs is always the one that drifts. Pick one definition.
 
 If you are bringing your own engine, the runner is still the reference for *what each node
-must do*: fresh context per node, tool allowlists, the holdout deny passed to the agent,
+must do*: fresh context per node, tool allowlists, a sandbox that hides the holdout from every
+node, a gate that runs the builder's tests where the holdout does not exist,
 an explicit commit step, the guard from the root checkout, governance from the base
 branch. Port the properties, not the bash.
 

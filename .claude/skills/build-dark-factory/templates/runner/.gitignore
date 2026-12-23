@@ -69,6 +69,4 @@ builds/
 # NOT ignored, deliberately:
 #   .factory/locks/    the thresholds a human set. Protected, and tracked on purpose -
 #                      a floor that is not in history cannot be shown not to have moved.
-#   .factory/holdout/  tracked while it lives in-repo. Moving it to a sibling repo is
-#                      the upgrade; deleting it from history is not.
 #   .factory/prs/      the PR record on the file backend IS state, so it is tracked.
