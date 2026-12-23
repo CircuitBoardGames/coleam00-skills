@@ -246,3 +246,39 @@ def test_a_lap_starts_on_what_an_earlier_one_could_not_delete(repo):  # noqa: F8
     locked.chmod(0)
     rc, out = repo.flow("implement-issue", "issues/0001-widget.md")
     assert rc == 0 and "COMMITTED" in out, out
+
+
+# --------------------------------------------------------------------------------- M-2
+# The bad tree's holdout starts last and ends first, so what it says is in a shared log when the good one is read.
+TWO = """import os, sys, time
+def wait(p):
+    end = time.monotonic() + 60
+    while not os.path.exists(p) and time.monotonic() < end:
+        time.sleep(0.05)
+if os.path.exists(os.environ["FACTORY_APP_ROOT"] + "/bad"):
+    wait("good-started")
+    print("HOLDOUT_FAILED scenarios=1 assertions=2 failures=1", flush=True)
+    open("bad-done", "w").close()
+    sys.exit(1)
+print("HOLDOUT_PASSED scenarios=1 assertions=2", flush=True)
+open("good-started", "w").close()
+wait("bad-done")
+"""
+
+
+@needs_bwrap
+def test_two_gates_at_once_do_not_read_each_others_verdict(repo):  # noqa: F811
+    repo.scenarios(TWO)
+    trees = {}
+    for name in ("good", "bad"):
+        trees[name] = repo.root / ".worktrees" / name
+        _git(repo.root, "worktree", "add", "-q", "--detach", str(trees[name]))
+    (trees["bad"] / "bad").write_text("x")
+    runs = {n: subprocess.Popen([sys.executable, "factory/isolation.py", "gate", str(t), "--", "true"], cwd=repo.root,
+                                env=repo.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for n, t in trees.items()}
+    said = {n: (p.communicate(timeout=120)[0], p.returncode) for n, p in runs.items()}
+    assert (repo.holdout / "bad-done").exists() and (repo.holdout / "good-started").exists(), said
+    assert said["good"] == ("HOLDOUT_PASSED scenarios=1 assertions=2\n", 0), said
+    assert said["bad"][1] == 1 and "HOLDOUT_FAILED scenarios=1 assertions=2 failures=1 exit=1" in said["bad"][0], said
+    assert "HOLDOUT_" in (repo.holdout / "last-run.log").read_text()

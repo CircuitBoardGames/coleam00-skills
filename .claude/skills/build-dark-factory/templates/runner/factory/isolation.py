@@ -637,7 +637,8 @@ def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
     env = {**os.environ, "FACTORY_APP_JAIL": shlex.join(prefix_for_app),
            "FACTORY_APP_ROOT": str(own / "tree" if sys.platform == "darwin" else tree)}
     detail = h / "last-run.log"
-    with open(detail, "w", encoding="utf-8") as f:
+    log = own / "holdout.log"       # this gate's own: another may be running, and its verdict is not ours
+    with open(log, "w", encoding="utf-8") as f:
         try:
             rc = subprocess.run(beside_the_app([sys.executable, str(h / "run.py")]), cwd=h, env=env,
                                 stdout=f, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
@@ -645,7 +646,8 @@ def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
         except subprocess.TimeoutExpired:
             rc = 124
     said = re.findall(r"^HOLDOUT_(PASSED|FAILED)((?: (?:scenarios|assertions|failures)=\d+)+)\s*$",
-                      detail.read_text(encoding="utf-8", errors="replace"), re.M)
+                      log.read_text(encoding="utf-8", errors="replace"), re.M)
+    os.replace(log, detail)
     if rc == 0 and said and said[-1][0] == "PASSED":
         print(f"HOLDOUT_PASSED{said[-1][1]}", flush=True)
         return 0
