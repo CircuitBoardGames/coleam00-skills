@@ -432,16 +432,13 @@ GATE_BIN = "/run/factory/bin"
 
 
 def remove(d: Path) -> None:
-    """Delete what a gate left, whatever modes it left it in."""
-    try:
-        for top, dirs, _ in os.walk(d):
-            for n in dirs:
-                p = os.path.join(top, n)
-                if not os.path.islink(p):
-                    os.chmod(p, 0o700)
-        shutil.rmtree(d)
-    except OSError as e:
-        raise Refused(f"could not delete {d}, where the gate ran: {e}. Delete it by hand")
+    """Delete what a gate left, whatever modes it left it in, and however deep: Python's own way
+    stops where a path gets too long, and a test can nest directories past that."""
+    subprocess.run(["chmod", "-R", "u+rwX", str(d)], stderr=subprocess.DEVNULL)
+    p = subprocess.run(["rm", "-rf", str(d)], capture_output=True, text=True, errors="replace")
+    if os.path.lexists(d):
+        raise Refused(f"could not delete {d}, where the gate ran: {p.stderr.strip()[:200]}. Delete "
+                      f"it by hand")
 
 
 @contextlib.contextmanager
@@ -455,7 +452,10 @@ def private_dir():
         try:
             os.kill(int(pid), 0)
         except (ProcessLookupError, ValueError):
-            remove(left)
+            try:
+                remove(left)
+            except Refused as e:             # no reason to stop this gate: nothing in it sees that
+                print(f"GATE_LEFTOVER {e}", flush=True)
         except PermissionError:
             pass
     own = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=base))

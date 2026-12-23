@@ -304,3 +304,27 @@ def test_a_history_that_cannot_be_read_is_not_one_that_was_compared(repo, header
     _git(partial, "fetch", "-q", "--refetch", "--no-filter")       # what the message says to do
     rc, out = repo.isolation("check", "main")
     assert rc == 1 and ("still mostly" if header else "byte for byte") in out, out
+
+
+# --------------------------------------------------------------------------------- L-2
+@needs_bwrap
+def test_a_tree_nested_too_deep_for_python_is_deleted(repo):  # noqa: F811
+    (repo.root / "harness/ci.py").write_text("import os\nfor i in range(3000):\n    os.mkdir('d'); os.chdir('d')\nprint('DEEP')\n")
+    rc, out = repo.isolation("gate", ".", "--", "python", "harness/ci.py")
+    left = list((repo.holdout / ".gate").iterdir())
+    subprocess.run(["rm", "-rf", str(repo.holdout / ".gate")], check=True)     # or the fixture cannot
+    assert rc == 0 and "DEEP" in out and left == [], out
+
+
+@needs_bwrap
+def test_what_an_old_gate_left_does_not_stop_a_new_one(repo):  # noqa: F811
+    """An `rm` that fails on the one leftover stands in for a file that this user cannot delete."""
+    left = repo.holdout / ".gate/999999999-killed"
+    left.mkdir(parents=True)
+    fake = repo.agent.parent / "rm"
+    fake.write_text(f'#!/bin/sh\ncase "$*" in *-killed*) echo "not permitted" >&2; exit 1;; esac\nexec {shutil.which("rm", path="/usr/bin:/bin")} "$@"\n')
+    fake.chmod(0o755)
+    rc, out = repo.isolation("gate", ".", "--", "python", "harness/ci.py")
+    assert rc == 0 and "GATE_OK" in out, out
+    assert f"GATE_LEFTOVER could not delete {left}" in out and "not permitted" in out, out
+    assert list((repo.holdout / ".gate").iterdir()) == [left], "its own folder is gone all the same"
