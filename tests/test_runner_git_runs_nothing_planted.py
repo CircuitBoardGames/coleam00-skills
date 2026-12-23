@@ -77,13 +77,18 @@ def repo():
 
 # ------------------------------------------------------- a repository in the worktree
 def _nested(r, where="vendored"):
-    """What `python -c` in the implement node can do. `ignore = none` undoes diff.ignoreSubmodules."""
+    """What `python -c` in the implement node can do. `ignore = none` undoes diff.ignoreSubmodules.
+
+    A filter too: git hands the switch for `core.fsmonitor` down into a submodule, but nobody outside knows this name."""
     n = r.wt / where
     r.plain("init", "-q", str(n))
     (n / "x").write_text("x\n")
     r.plain("add", "x", cwd=n)
     r.plain("commit", "-q", "-m", "x", cwd=n)
-    r.plain("config", "core.fsmonitor", str(r.root / "tools/x.sh"), cwd=n)
+    for key in ("core.fsmonitor", "filter.theirs.clean"):
+        r.plain("config", key, str(r.root / "tools/x.sh"), cwd=n)
+    (n / ".gitattributes").write_text("x filter=theirs\n")
+    (n / "x").write_text("y\n")
     (r.wt / ".gitmodules").write_text(f'[submodule "v"]\n\tpath = {where}\n\turl = ./v\n\tignore = none\n')
 
 
