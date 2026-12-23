@@ -232,6 +232,24 @@ def test_no_script_starts_python_before_that():
         assert p.name in ("git.sh", "config.sh") or "git.sh" in first, (p.name, first)
 
 
+@needs_bwrap
+def test_git_works_for_a_node_that_starts_in_the_run_directory(at_home):
+    """The review node. With the home denied, Claude Code 2.1.357 puts an empty `.git` in there, and
+    `git diff` ended in "invalid gitfile format"."""
+    run = at_home.root / ".factory/runs/x"
+    run.mkdir(parents=True)
+    env = _settings(at_home, run)["env"]
+    (run / ".git").touch()
+    show = ["git", "show", "HEAD:CLAUDE.md"]
+    control = subprocess.run(show, cwd=run, env=at_home.env, capture_output=True, text=True)
+    assert "invalid gitfile" in control.stderr, control
+    for argv in (show, ["git", "diff", "main...HEAD"], ["git", "status", "--porcelain"], ["git", "log", "--oneline"]):
+        p = subprocess.run(argv, cwd=run, env={**at_home.env, **env}, capture_output=True, text=True)
+        assert p.returncode == 0, p
+    # A worktree has its own, and must not be told to look at the root checkout.
+    assert set(_settings(at_home, at_home.tree())["env"]) == {"GIT_CONFIG_GLOBAL"}
+
+
 # --------------------------------------------------------------------------------- H-3
 @needs_bwrap
 def test_a_node_cannot_put_its_own_python_where_the_runner_looks(at_home):

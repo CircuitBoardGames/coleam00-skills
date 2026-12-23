@@ -516,9 +516,14 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
     deny = []
     for p in [*hidden(), *credentials(), *secrets]:
         deny += [f"Read(/{p})", f"Read(/{p}/**)"]
+    # Your git configuration is in the home. On macOS git stops at a file it may not open.
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null"}
+    if not (cwd / ".git").exists():
+        # The run directory. Claude Code covers the `.git` it does not have with an empty file, so
+        # that no node plants one, and git stops looking for the repository there.
+        env.update(GIT_DIR=str(ROOT / ".git"), GIT_WORK_TREE=str(ROOT))
     return {
-        # Your git configuration is in the home. On macOS git stops at a file it may not open.
-        "env": {"GIT_CONFIG_GLOBAL": "/dev/null"},
+        "env": env,
         # Hooks run outside the sandbox, and a lint or format hook runs the node's own code.
         "disableAllHooks": True,
         "permissions": {
