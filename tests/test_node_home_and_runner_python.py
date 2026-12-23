@@ -122,10 +122,15 @@ def test_the_file_tools_are_kept_out_of_the_places_for_credentials(at_home, tmp_
     (at_home.home / ".aws").symlink_to(tmp_path / "aws")
     deny = _settings(at_home, at_home.tree())["permissions"]["deny"]
     for name in (".ssh", ".gnupg", ".config", ".aws", ".kube", ".docker", ".netrc", ".git-credentials", ".npmrc", ".pypirc",
-                 ".bash_history", ".zsh_history", ".bashrc", ".claude/.credentials.json", ".claude.json"):
+                 ".bash_history", ".zsh_history", ".bashrc", ".claude/.credentials.json", ".claude.json",
+                 ".terraformrc", ".fly", ".pulumi/credentials.json", ".cache/huggingface/token", ".kaggle", ".bundle/config",
+                 ".nuget/NuGet", ".subversion", ".minikube", ".supabase", ".railway", ".local/share/com.vercel.cli", ".copilot",
+                 ".claude/settings.json", ".claude.json.backup", ".claude/backups", "snap/firefox", ".var/app",
+                 "Library/Application Support", ".zsh_sessions", ".bash_sessions"):
         assert {f"Read(/{at_home.home}/{name})", f"Read(/{at_home.home}/{name}/**)"} <= set(deny), name
     assert f"Read(/{tmp_path}/aws/**)" in deny, "a credential place that is a link"
-    assert f"Read(/{at_home.home}/cfg/.credentials.json)" in deny, "the agent's own login, where CLAUDE_CONFIG_DIR puts it"
+    for name in (".credentials.json", "settings.json"):
+        assert f"Read(/{at_home.home}/cfg/{name})" in deny, "the agent's own login, where CLAUDE_CONFIG_DIR puts it"
     # Not the home as a whole: that would close the repository in it.
     assert f"Read(/{at_home.home}/**)" not in deny
 
@@ -363,6 +368,15 @@ def test_a_place_for_credentials_is_not_granted(at_home, name, path):
     (at_home.home / "link").symlink_to(at_home.home / ".config")
     said = _settings(at_home, at_home.tree(), **{name: f"{at_home.home}/{path}"})
     assert "where credentials are kept" in said and f"{name} names" in said, said
+
+
+@needs_bwrap
+def test_a_cache_beside_a_token_can_still_be_granted(at_home):
+    caches = [".nuget/packages", ".cache/huggingface/hub", ".terraform.d/plugin-cache", ".m2/repository", ".gradle/caches"]
+    for name in caches:
+        (at_home.home / name).mkdir(parents=True)
+    said = _settings(at_home, at_home.tree(), FACTORY_SANDBOX_WRITE=" ".join(f"~/{n}" for n in caches))
+    assert "sandbox" in said, said
 
 
 # --------------------------------------------------------------------------------- M-4

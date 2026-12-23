@@ -433,24 +433,30 @@ def check_project_settings(project: Path) -> None:
 
 
 # Where credentials are kept in a home. The file tools do not run in the sandbox, and a deny on the
-# whole home would take a repository inside it along, so for them these go by name.
+# whole home would take a repository inside it along, so for them these go by name. No grant may be
+# in one, so where a tool keeps its cache beside its token, only the token is here.
 CREDENTIALS = """
-    .ssh .gnupg .config .aws .azure .oci .kube .docker .terraform.d .password-store
+    .ssh .gnupg .config .aws .azure .oci .kube .minikube .docker .password-store
+    .terraformrc .terraform.d/credentials.tfrc.json .pulumi/credentials.json .fly .supabase .railway
+    .local/share/com.vercel.cli .cache/huggingface/token .cache/huggingface/stored_tokens .kaggle
+    .bundle/config .nuget/NuGet .subversion .copilot .zsh_sessions .bash_sessions
     .netrc .git-credentials .gitconfig .npmrc .yarnrc.yml .pypirc .pgpass .my.cnf .s3cfg .boto
     .vault-token .databrickscfg .cargo/credentials .cargo/credentials.toml .gem/credentials
     .m2/settings.xml .gradle/gradle.properties .composer/auth.json .local/share/keyrings
-    .mozilla .thunderbird Library/Keychains .claude.json .claude/.credentials.json .codex .gemini
+    .mozilla .thunderbird snap/firefox .var/app Library/Keychains .codex .gemini
+    .claude.json .claude.json.backup .claude/backups .claude/settings.json .claude/.credentials.json
     .bash_history .zsh_history .histfile .local/share/fish .python_history .node_repl_history
     .psql_history .mysql_history .sqlite_history .rediscli_history .viminfo .lesshst .wget-hsts
     .env .envrc .bashrc .bash_profile .bash_login .bash_aliases .profile .zshrc .zshenv .zprofile
-""".split()
+""".split() + ["Library/Application Support"]
 
 
 def credentials() -> list[str]:
     paths = [os.path.join(h, n) for h in spelled([os.path.expanduser("~")]) for n in CREDENTIALS]
     cfg = os.environ.get("CLAUDE_CONFIG_DIR")
     if cfg:
-        paths += [os.path.join(cfg, n) for n in (".claude.json", ".credentials.json")]
+        paths += [os.path.join(cfg, n) for n in (".claude.json", ".claude.json.backup", "backups",
+                                             "settings.json", ".credentials.json")]
     return spelled(paths)
 
 

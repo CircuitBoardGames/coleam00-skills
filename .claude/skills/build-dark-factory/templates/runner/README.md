@@ -263,6 +263,10 @@ does not take it back.
 - **Outside the home a node reads what you can read**: `/etc`, other disks, another user's open
   files, a credential kept elsewhere. In the repository it reads `.git/config`, so keep no token in a
   remote's URL, and whatever git ignores, except the files `FACTORY_SECRET_FILES` names: add yours.
+- **Your home under a second name is not recognised**: a bind mount, or a snapshot of the disk it is
+  on, shows a node the credentials and the holdout in it. Links are followed, mounts are not.
+- **An agent wrapper must not use `npx`**: it starts in the worktree, and `npx claude` prefers a
+  `node_modules/.bin/claude` that a node put there.
 - **What you name in a `FACTORY_GATE_` setting is given away**, to code no human has read. With
   `FACTORY_GATE_NETWORK=1` that is the internet, your network, and every service on this machine
   that asks for no password.
