@@ -314,6 +314,39 @@ def test_nothing_the_runner_runs_or_loads_may_lie_where_a_node_can_write(at_home
         assert (rc, says is None or says in out) == (1 if says else 0, True), out
 
 
+# --------------------------------------------------------------------------------- M-3
+@needs_bwrap
+@pytest.mark.parametrize("swapped", [False, True], ids=["before-the-swap", "after-it"])
+@pytest.mark.parametrize("inner", ["FACTORY_GATE_READ", "FACTORY_SANDBOX_WRITE"])
+def test_no_node_chooses_what_the_next_one_is_shown(at_home, inner, swapped):
+    """One node renames w/sub and puts a link there; the next was shown where the link leads."""
+    r = at_home
+    (r.home / "w/sub").mkdir(parents=True)
+    (r.home / "elsewhere-private").mkdir()
+    tree = r.tree()
+    if swapped:
+        (r.home / "w/sub").rename(r.home / "w/old")
+        (r.home / "w/sub").symlink_to(r.home / "elsewhere-private")
+    env = {"FACTORY_GATE_READ": f"{r.home}/tools", "FACTORY_SANDBOX_WRITE": f"{r.home}/w"}
+    assert "elsewhere-private" not in str(_settings(r, tree, **env)), "control: the outer one alone"
+    env[inner] += f" {r.home}/w/sub"
+    for said in (_settings(r, tree, **env), r.isolation("gate", ".", "--", "true", **env)[1]):
+        assert "where a node can write" in said and f"{inner} names {r.home}/w/sub" in said, said
+    # The other way round is a cache in a toolchain: nobody can move it.
+    env = {"FACTORY_GATE_READ": f"{r.home}/tools {r.home}/w", "FACTORY_SANDBOX_WRITE": f"{r.home}/w/old" if swapped else f"{r.home}/w/sub"}
+    assert "sandbox" in _settings(r, tree, **env)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("path", [".ssh", ".config/gh", "link-to-ssh", "link/gh"])
+@pytest.mark.parametrize("name", ["FACTORY_GATE_READ", "FACTORY_SANDBOX_WRITE"])
+def test_a_place_for_credentials_is_not_granted(at_home, name, path):
+    (at_home.home / "link-to-ssh").symlink_to(".ssh")
+    (at_home.home / "link").symlink_to(at_home.home / ".config")
+    said = _settings(at_home, at_home.tree(), **{name: f"{at_home.home}/{path}"})
+    assert "where credentials are kept" in said and f"{name} names" in said, said
+
+
 # --------------------------------------------------------------------------------- M-1
 LOCKED = "os.makedirs('t/locked'); open('t/locked/f', 'w').write('x'); os.chmod('t/locked', 0)"
 

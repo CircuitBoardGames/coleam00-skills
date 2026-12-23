@@ -247,7 +247,9 @@ FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 #
 # Directories to show it, read-only: a toolchain in your home (~/.nvm/versions/node/v24.0.0,
 # ~/.rustup, ~/.pyenv) or under /opt. Name the narrowest one: a credential inside it is shown too.
-# Your home itself is refused, and so is anything that holds the holdout or the agent's transcripts.
+# Your home itself is refused, and so is anything that holds the holdout or the agent's transcripts,
+# a place for credentials such as ~/.ssh or ~/.config, and a directory inside one that
+# FACTORY_SANDBOX_WRITE names: a node could swap it for a link to anywhere.
 # The nodes' shells see these as well, because the quick gate needs the same tools.
 FACTORY_GATE_READ="${FACTORY_GATE_READ:-}"
 

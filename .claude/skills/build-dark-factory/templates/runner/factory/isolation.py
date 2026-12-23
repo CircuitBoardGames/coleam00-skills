@@ -95,10 +95,22 @@ def showable(p: Path, whose: str) -> Path:
 
 def granted(name: str) -> list[Path]:
     paths = listed(name)
+    writes = [*listed("FACTORY_SANDBOX_WRITE"), *always_writable()]
     for p in paths:
         if not p.exists():
             raise Refused(f"{name} names {p}, which does not exist")
         showable(p, f"{name} names")
+        names = [f"{n}/" for n in steps(p)]
+        # Looking where it leads is not enough: a node that can write above it puts a link there,
+        # and the next node is shown whatever the link names. So nobody may be able to.
+        for w in writes:
+            if any(n.startswith(f"{os.path.realpath(w)}/") and n != f"{os.path.realpath(w)}/" for n in names):
+                raise Refused(f"{name} names {p}, which lies in {w}, where a node can write: one node "
+                              f"could put a link there, and the next would be shown where it leads. "
+                              f"Name two directories that are not inside each other")
+        for c in credentials():
+            if any(n.startswith(f"{c}/") for n in names):
+                raise Refused(f"{name} names {p}, which is in {c}, where credentials are kept")
     return paths
 
 
@@ -439,8 +451,8 @@ def credentials() -> list[str]:
 
 
 def shown_to_a_node(cwd: Path, rundir: Path) -> list[str]:
-    """What is left of the home for a node's shell. Claude Code lets these win over every
-    `denyRead`, so none may contain, or be in, what stays hidden."""
+    """What is left of the home for a node's shell. Claude Code lets the narrower rule win, and one
+    of these where both name the same path, so none may contain, or be in, what stays hidden."""
     _, common = safegit._where(ROOT)
     paths = [showable(p, "every node has to read") for p in (ROOT, common, cwd, rundir)]
     # The Python that runs the factory, as in the gate.

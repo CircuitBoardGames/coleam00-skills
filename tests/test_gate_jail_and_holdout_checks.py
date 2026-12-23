@@ -118,8 +118,8 @@ def test_the_network_is_a_setting_that_says_what_it_opens(spied):
 
 @needs_bwrap
 def test_a_gate_is_given_what_is_named_and_never_the_home(spied):
-    seen, _ = _both(spied, FACTORY_GATE_ENV="FORGE_TOKEN", FACTORY_GATE_READ="~/.config/gh")
-    assert _got(seen) >= {"environment", "gh-token"} and "ssh-key" not in _got(seen), seen
+    seen, _ = _both(spied, FACTORY_GATE_ENV="FORGE_TOKEN", FACTORY_GATE_READ=str(spied.cache), FACTORY_SANDBOX_WRITE="")
+    assert _got(seen) >= {"environment", "cache"} and not {"ssh-key", "gh-token"} & _got(seen), seen
     for name in ("FACTORY_GATE_READ", "FACTORY_SANDBOX_WRITE"):
         for path, says in (("~", "your home directory"), (str(spied.home.parent), "your home directory"),
                            (str(spied.holdout), "overlaps the holdout"), ("/nonexistent", "does not exist")):
