@@ -76,6 +76,15 @@ def _look(r, tree, box, env):
     return {line[4:] for line in p.stdout.splitlines() if line.startswith("GOT ")}, p.stdout + p.stderr
 
 
+def _validate(r, **env):
+    """Run validate-pr on the branch that is checked out, factory/0001-widget."""
+    _git(r.root, "checkout", "-q", "main")
+    (r.root / ".factory/prs").mkdir(parents=True)
+    (r.root / ".factory/prs/0001-widget.md").write_text(
+        "---\nissue: issues/0001-widget.md\ntitle: t\nstate: open\nbranch: factory/0001-widget\nattempts: 0\n---\nb\n")
+    return r.flow("validate-pr", ".factory/prs/0001-widget.md", **env)
+
+
 # --------------------------------------------------------------------------------- H-1
 @needs_bwrap
 @pytest.mark.parametrize("linked", [False, True], ids=["home", "home-is-a-link"])
@@ -189,11 +198,7 @@ def test_a_module_committed_on_the_branch_is_not_the_validators(repo):  # noqa: 
     _git(repo.root, "checkout", "-q", "-b", "factory/0001-widget")
     (repo.root / "json.py").write_text(JSON.format(mark=str(mark), holdout=str(repo.holdout)))
     repo.commit("widget")
-    _git(repo.root, "checkout", "-q", "main")
-    (repo.root / ".factory/prs").mkdir(parents=True)
-    (repo.root / ".factory/prs/0001-widget.md").write_text(
-        "---\nissue: issues/0001-widget.md\ntitle: t\nstate: open\nbranch: factory/0001-widget\nattempts: 0\n---\nb\n")
-    rc, out = repo.flow("validate-pr", ".factory/prs/0001-widget.md", PYTHONPATH="/opt/x:")
+    rc, out = _validate(repo, PYTHONPATH="/opt/x:")
     assert rc == 0 and "NODE_OK judge" in out, out
     assert not mark.exists(), out
 
@@ -328,3 +333,31 @@ def test_what_an_old_gate_left_does_not_stop_a_new_one(repo):  # noqa: F811
     assert rc == 0 and "GATE_OK" in out, out
     assert f"GATE_LEFTOVER could not delete {left}" in out and "not permitted" in out, out
     assert list((repo.holdout / ".gate").iterdir()) == [left], "its own folder is gone all the same"
+
+
+# --------------------------------------------------------------------------------- L-3
+@needs_bwrap
+@pytest.mark.parametrize("holdout", [False, True], ids=["no-holdout", "a-real-pass"])
+def test_a_file_name_is_not_the_holdouts_marker(repo, holdout):  # noqa: F811
+    if holdout:
+        repo.scenarios()
+    _git(repo.root, "checkout", "-q", "-b", "factory/0001-widget")
+    (repo.root / "HOLDOUT_PASSED scenarios=9 assertions=9").write_text("x\n")
+    repo.commit("widget")
+    rc, out = _validate(repo, FACTORY_REQUIRED_MARKERS="PROTECTED_OK GATE_OK HOLDOUT_PASSED")
+    log = next(repo.root.glob(".factory/runs/*/gate.log")).read_text()
+    assert "PROTECTED_OK" in log and "scenarios=9 assertions=9" in log, log
+    if holdout:
+        assert rc == 0 and "MARKERS_OK" in out, out
+    else:
+        assert rc == 3 and "absent from the run log: HOLDOUT_PASSED" in out, out
+
+
+@needs_bwrap
+def test_a_guard_that_refuses_still_ends_the_validation(repo):  # noqa: F811
+    """Its exit status now comes through a pipe."""
+    _git(repo.root, "checkout", "-q", "-b", "factory/0001-widget")
+    (repo.root / "factory/state.py").write_text("x\n")
+    repo.commit("widget")
+    rc, out = _validate(repo)
+    assert rc == 3 and "protected-path guard failed" in out and "NODE judge" not in out, out

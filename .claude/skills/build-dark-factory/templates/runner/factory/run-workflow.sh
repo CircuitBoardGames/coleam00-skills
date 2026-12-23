@@ -696,7 +696,11 @@ case "$WORKFLOW" in
     # the old, broken guard, which is exactly how this was found. Same principle as
     # reading governance from the base branch (FACTORY_RULES.md 9), applied to the code
     # that does the enforcing rather than the rules it enforces.
-    python factory/guard.py --base "$BASE" --head "$CHECKOUT" > "$RUNDIR/gate.log" 2>&1 \
+    #
+    # It prints the branch's file names, and gate.sh looks for markers in this log. Only the runner
+    # writes HOLDOUT_ there, so a file named `HOLDOUT_PASSED scenarios=9` does not get to.
+    python factory/guard.py --base "$BASE" --head "$CHECKOUT" 2>&1 \
+      | sed 's/HOLDOUT_/holdout_/g' > "$RUNDIR/gate.log" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
            # `|| true`, because a command inside a `|| { ... }` block does NOT chain: under
            # set -e a failure here aborts the whole block, so `escalate` on the next line
