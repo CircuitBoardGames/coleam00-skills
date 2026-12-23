@@ -466,8 +466,9 @@ def shown_to_a_node(cwd: Path, rundir: Path) -> list[str]:
     for p in (exe, os.path.realpath(exe)) if exe else ():
         if within(p, home()) and not any(within(p, s) for s in shown):
             raise Refused(f"the quick gate's command {quick[0]} is {p}, in your home, which a "
-                          f"node's shell does not see. Add the directory it is installed in to "
-                          f"FACTORY_GATE_READ in factory/config.sh, never your home")
+                          f"node's shell does not see. Add the directory its whole toolchain is "
+                          f"in, such as ~/.pyenv, to FACTORY_GATE_READ in factory/config.sh, "
+                          f"never your home")
     return shown
 
 
@@ -710,7 +711,8 @@ def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
         beside.write_text(json.dumps(spec), encoding="utf-8")
         prefix_for_app = [*prefix[:-1], str(beside)]
 
-    shown = [d for _, s, d in mounts if s == d]
+    # By where it is in the jail: a cache is a copy, so it comes from somewhere else.
+    shown = [d for _, _, d in mounts if d not in (home(), "/tmp")]
     yours = [p for n in os.listdir(home()) for p in [os.path.join(home(), n)]
              if not any(within(p, d) or within(d, p) for d in (*shown, str(tree)))]
     mark = f"factory/.jail-{own.name}"

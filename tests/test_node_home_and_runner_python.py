@@ -139,7 +139,7 @@ def test_the_file_tools_are_kept_out_of_the_places_for_credentials(at_home, tmp_
     ({"CLAUDE_CONFIG_DIR": "@/repo/cfg"}, "the agent's transcripts"),
     ({"HOME": "@/repo"}, "contains your home directory"),
     ({"HOME": "/"}, "HOME is /"),
-    ({"FACTORY_VALIDATE_QUICK": "mytool", "FACTORY_GATE_READ": ""}, "Add the directory"),
+    ({"FACTORY_VALIDATE_QUICK": "mytool", "FACTORY_GATE_READ": ""}, "its whole toolchain"),
     ({"FACTORY_VALIDATE_QUICK": "mytool"}, None)])
 def test_a_setting_that_would_uncover_what_is_hidden_stops_the_node(at_home, env, says):
     (at_home.holdout / "sub").mkdir()
@@ -345,6 +345,81 @@ def test_a_place_for_credentials_is_not_granted(at_home, name, path):
     (at_home.home / "link").symlink_to(at_home.home / ".config")
     said = _settings(at_home, at_home.tree(), **{name: f"{at_home.home}/{path}"})
     assert "where credentials are kept" in said and f"{name} names" in said, said
+
+
+# --------------------------------------------------------------------------------- M-4
+def _examples(name):
+    """The paths the comment above a setting in the shipped config.sh gives as examples of what to name."""
+    text = (FACTORY / "config.sh").read_text(encoding="utf-8")
+    comment = text[:text.index(f"\n{name}=")].rsplit("\n\n", 1)[1].replace("\n#", "")
+    given = {"FACTORY_SANDBOX_WRITE": r"for a build cache such as (.*?)\. They", "FACTORY_GATE_READ": r"a toolchain in your home \((.*?)\)"}
+    return re.findall(r"~/[\w./-]+", re.search(given[name], comment)[1])
+
+
+def _a_home_with_toolchains(r):
+    """What nvm, rustup, pyenv, cargo and npm leave behind, as far as the settings look at it."""
+    for name, body in ((".nvm/versions/node/v24.0.0/bin/node", "echo NODE"), (".cargo/bin/cargo", "echo CARGO"),
+                       (".rustup/toolchains/stable/bin/rustc", "echo RUSTC"),
+                       (".pyenv/versions/3/bin/python", f'exec {sys.executable} "$@"'),
+                       (".pyenv/shims/python", f'exec {r.home}/.pyenv/versions/3/bin/python "$@"'),
+                       (".cargo/registry/cache/crate", "x"), (".npm/_cacache/x", "x")):
+        (r.home / name).parent.mkdir(parents=True, exist_ok=True)
+        (r.home / name).write_text(f"#!/bin/sh\n{body}\n")
+        (r.home / name).chmod(0o755)
+    dirs = [str(r.home / d) for d in (".pyenv/shims", ".cargo/bin", ".nvm/versions/node/v24.0.0/bin")]
+    r.env["PATH"] = os.pathsep.join([*dirs, os.environ["PATH"]])
+
+
+def test_the_examples_are_found():
+    assert _examples("FACTORY_SANDBOX_WRITE") == ["~/.cargo/registry", "~/.npm"]
+    assert _examples("FACTORY_GATE_READ") == ["~/.nvm/versions/node/v24.0.0", "~/.rustup", "~/.cargo/bin", "~/.pyenv"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("name, path", [*((n, p) for n in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ") for p in _examples(n)),
+                                        ("both", "")])
+def test_every_example_in_config_sh_works_as_written(at_home, name, path):
+    """In config.sh itself, tilde and all, through a node's settings, the preflight and the README's gate by hand."""
+    r = at_home
+    _a_home_with_toolchains(r)
+    r.scenarios("print('HOLDOUT_PASSED scenarios=1 assertions=1')\n")
+    grants = {n: " ".join(_examples(n)) if name == "both" else path for n in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ") if name in (n, "both")}
+    # ~/.pyenv has the first `python` on PATH, so a home with pyenv needs it whatever else is named.
+    grants["FACTORY_GATE_READ"] = " ".join(dict.fromkeys([*grants.get("FACTORY_GATE_READ", "").split(), "~/.pyenv"]))
+    config = r.root / "factory/config.sh"
+    text = config.read_text(encoding="utf-8")
+    for n, value in grants.items():
+        assert text.count(f'{n}="${{{n}:-}}"') == 1
+        text = text.replace(f'{n}="${{{n}:-}}"', f'{n}="{value}"')
+    config.write_text(text)
+    probe = "import os, sys\nfor p in sys.argv[1:]:\n    print('SEES' if os.listdir(os.path.expanduser(p)) else 'EMPTY', p)\n"
+    (r.root / "harness/ci.py").write_text(probe + "print('GATE_OK')\n")
+    r.commit("config")
+    named = sorted({p for v in grants.values() for p in v.split()})
+    r.env.update(FACTORY_VALIDATE_CMD="python harness/ci.py " + " ".join(named))
+    for n in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ"):
+        r.env.pop(n)
+    by_hand = ". factory/config.sh; python factory/isolation.py gate . -- $FACTORY_VALIDATE_CMD"
+    assert by_hand in (FACTORY.parent / "README.md").read_text(encoding="utf-8")
+    rc, out = r.sh("bash", "-c", by_hand)
+    assert rc == 0 and "HOLDOUT_PASSED" in out and all(f"SEES {p}\n" in out for p in named), out
+    rc, out = r.sh("bash", "-c", '. factory/config.sh; python factory/isolation.py check main && '
+                                 'python factory/isolation.py settings "$PWD" "$PWD/.factory/runs"')
+    assert rc == 0, out
+    fs = json.loads(out.splitlines()[-1])["sandbox"]["filesystem"]
+    assert {str(r.home / p[2:]) for p in named} <= set(fs["allowRead"]), fs
+
+
+@needs_bwrap
+def test_a_leak_beside_a_cache_is_still_one(at_home):
+    """What is granted does not hide what is not: the gate still looks at the rest of the home."""
+    r = at_home
+    fake = r.agent.parent / "bwrap"
+    fake.write_text(BROKEN.format(exe=sys.executable, how="shows a transcript", bwrap=shutil.which("bwrap"), holdout="",
+                                  cfg=str(r.home / ".ssh"), factory=""))
+    fake.chmod(0o755)
+    rc, out = r.isolation("gate", ".", "--", "true", PATH=f"{fake.parent}{os.pathsep}{r.env['PATH']}")
+    assert rc == 1 and f"does not hide {r.home}/.ssh" in out, out
 
 
 # --------------------------------------------------------------------------------- M-1
