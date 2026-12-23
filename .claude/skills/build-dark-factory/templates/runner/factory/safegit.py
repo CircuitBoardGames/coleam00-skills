@@ -144,10 +144,14 @@ def environment() -> dict:
     """os.environ with the overrides in it, for a program that calls git itself, such as gh.
 
     And with your `safe.directory`: a node's shell sees no home, so not the file that says it.
+    Without the diff programs: `command` turns those off with flags, which such a caller does not
+    pass, and an empty one is a program git cannot start, so every `git diff` of a node failed.
     """
     config = _config(*_where(ROOT))
     safe = [(k, v) for k, v in config if k == "safe.directory"]
-    return _with(_clean_env(), [*safe, *overrides(config)])
+    off = [(k, v) for k, v in overrides(config)
+           if not re.fullmatch(r"diff\.(external|.+\.(command|textconv))", k)]
+    return _with(_clean_env(), [*safe, *off])
 
 
 def check_tree(tree) -> None:

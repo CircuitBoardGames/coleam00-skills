@@ -326,6 +326,19 @@ def test_a_program_that_calls_git_itself_gets_the_same_switches(repo, tmp_path):
     assert "x.sh" in repo.ran(), "the control: the same gh, called directly"
 
 
+@pytest.mark.parametrize("driver", [(), (("diff.d.textconv", "cat"),)], ids=["ordinary", "textconv"])
+def test_a_node_sees_the_diff_it_is_asked_to_review(repo, driver):
+    """With what git.sh exports, on a branch that has a change. It ended in "external diff died", the node
+    carried on, and the lap was green."""
+    _attr(repo, "diff=d")
+    repo.plain("add", "-A", cwd=repo.wt)
+    repo.plain("commit", "-q", "-m", "change", cwd=repo.wt)
+    repo.config(*driver)
+    r = subprocess.run(["bash", "-c", ". factory/git.sh; command git diff main...work"], cwd=repo.root,
+                       env=repo.env, capture_output=True, text=True)
+    assert r.returncode == 0 and "+changed" in r.stdout, r.stdout + r.stderr
+
+
 def test_the_guard_rejects_a_pointer_to_another_repository(repo):
     _nested(repo)
     (repo.wt / ".gitmodules").write_text('[submodule "v"]\n\tpath = vendored\n\turl = ./v\n\tignore = all\n')
