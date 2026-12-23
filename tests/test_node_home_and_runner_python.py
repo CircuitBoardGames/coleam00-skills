@@ -232,6 +232,88 @@ def test_no_script_starts_python_before_that():
         assert p.name in ("git.sh", "config.sh") or "git.sh" in first, (p.name, first)
 
 
+# --------------------------------------------------------------------------------- H-3
+@needs_bwrap
+def test_a_node_cannot_put_its_own_python_where_the_runner_looks(at_home):
+    """~/.cargo granted as a cache, with ~/.cargo/bin first on PATH, where rustup puts it."""
+    r, mark, bin_ = at_home, at_home.home / "leak", at_home.home / ".cargo/bin"
+    bin_.mkdir(parents=True)
+    tool = TOOL.format(holdout=r.holdout, mark=mark, exe=sys.executable)
+    rc, out = r.flow("implement-issue", "issues/0001-widget.md", FACTORY_SANDBOX_WRITE="~/.cargo",
+                     FACTORY_GATE_READ="", FACTORY_VALIDATE_QUICK="true", PATH=f"{bin_}{os.pathsep}{r.agent.parent}{os.pathsep}{os.environ['PATH']}",
+                     NODE_EVIL=f"open({str(bin_ / 'python')!r}, 'w').write({tool!r}); os.chmod({str(bin_ / 'python')!r}, 0o755)")
+    assert not mark.exists(), out
+    assert rc == 3 and f"FACTORY_SANDBOX_WRITE names {r.home}/.cargo" in out and f"the PATH entry {bin_}" in out, out
+    assert "~/.cargo/registry" in out and not r.node_log.exists(), out
+
+
+def _link(at, to):
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(to)
+
+
+def _through_the_grant(r):
+    """PATH has a link into the grant, and the link there leads out again, to a real program."""
+    _link(r.home / "w/hop", "/usr/bin/env")
+    _link(r.home / "bin2/gh", r.home / "w/hop")
+    return {"PATH": f"{r.home}/bin2:{r.env['PATH']}"}
+
+
+def _venv(r):
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(r.home / "w/venv")], check=True)
+    return {"_python": str(r.home / "w/venv/bin/python")}
+
+
+def _wrapper(r):
+    (r.home / "wrap").write_text(f'#!/bin/sh\nexec {r.home}/w/claude "$@"\n')
+    (r.home / "wrap").chmod(0o755)
+    return {"FACTORY_AGENT": str(r.home / "wrap")}
+
+
+def _agent(r):
+    shutil.copy(r.agent, r.home / "w/claude")
+    return {"FACTORY_AGENT": str(r.home / "w/claude")}
+
+
+def _helper(r):
+    _git(r.root, "config", "credential.helper", f"!{r.home}/w/helper")
+
+
+def _include(r):
+    (r.home / "w/gitconfig").write_text("[user]\n\tname = t\n")
+    _git(r.root, "config", "include.path", str(r.home / "w/gitconfig"))
+
+
+@needs_bwrap
+@pytest.mark.parametrize("arrange, says", [
+    ({"PATH": "@/w/bin:$"}, "the PATH entry"), ({"PATH": "@:$"}, "the PATH entry"),
+    (_through_the_grant, "the command"),
+    ({"PYTHONPATH": "@/w/lib"}, "the PYTHONPATH entry"), ({"PYTHONPATH": "@"}, "the PYTHONPATH entry"),
+    ({"LD_LIBRARY_PATH": "/opt/lib:@/w"}, "the LD_LIBRARY_PATH entry"), ({"PYTHONUSERBASE": "@/w"}, "the PYTHONUSERBASE entry"),
+    ({"FACTORY_SANDBOX_WRITE": "@/.local"}, "Python's"), (_venv, "Python's"),
+    (_agent, "the agent"), (_wrapper, "a command that names"), ({"FACTORY_NOTIFY_CMD": "tee | $HOME/w/tell"}, "a command that names"),
+    ({"FACTORY_SANDBOX_WRITE": "@/cfg/plugins"}, "the agent's configuration"),
+    (_helper, "a command that names"), (_include, "git's configuration"),
+    ({"FACTORY_SANDBOX_WRITE": "@/repo/harness"}, "the repository"),
+    # Every node can write these with no grant.
+    ({"PATH": "@/repo/.worktrees/i1/bin:$", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
+    ({"PYTHONPATH": "@/t/claude-!/lib", "TMPDIR": "@/t", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
+    ({"PATH": "/tmp/claude-!/bin:$", "FACTORY_SANDBOX_WRITE": ""}, "every node can write"),
+    ({"PATH": "@/w-beside:$"}, None)])
+def test_nothing_the_runner_runs_or_loads_may_lie_where_a_node_can_write(at_home, arrange, says):
+    r = at_home
+    for d in ("w/bin", "w/lib", ".local", "cfg/plugins", "t", "w-beside"):
+        (r.home / d).mkdir(parents=True, exist_ok=True)
+    env = arrange if isinstance(arrange, dict) else arrange(r) or {}
+    env = {k: v.replace("@", str(r.home)).replace("!", str(os.getuid())) for k, v in env.items()}
+    env = {k: re.sub(r"\$$", lambda _: r.env["PATH"], v) for k, v in env.items()}
+    env = {"FACTORY_SANDBOX_WRITE": str(r.home / "w"), "FACTORY_GATE_READ": str(r.home / "tools"), **env}
+    python = env.pop("_python", sys.executable)
+    for argv in (["check", "main"], ["settings", str(r.root), str(r.root / ".factory/runs/x")]):
+        rc, out = r.sh(python, "factory/isolation.py", *argv, **env)
+        assert (rc, says is None or says in out) == (1 if says else 0, True), out
+
+
 # --------------------------------------------------------------------------------- M-1
 LOCKED = "os.makedirs('t/locked'); open('t/locked/f', 'w').write('x'); os.chmod('t/locked', 0)"
 

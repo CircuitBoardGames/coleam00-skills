@@ -29,6 +29,7 @@ import re
 import shlex
 import shutil
 import signal
+import site
 import stat
 import subprocess
 import sys
@@ -99,6 +100,95 @@ def granted(name: str) -> list[Path]:
             raise Refused(f"{name} names {p}, which does not exist")
         showable(p, f"{name} names")
     return paths
+
+
+def steps(path) -> list[str]:
+    """Every name looked up on the way to `path`, each link on it included. Whoever can write one of
+    them decides where the path leads, wherever it leads now."""
+    seen, at, todo, links = [], "/", str(path).split("/"), 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", ".", ".."):
+            at = os.path.dirname(at) if part == ".." else at
+            continue
+        name = os.path.join(at, part)
+        seen.append(name)
+        try:
+            to = os.readlink(name)
+        except OSError:
+            at = name
+            continue
+        links += 1
+        if links > 40:                       # a loop, as the kernel counts
+            break
+        at, todo = "/" if to.startswith("/") else at, to.split("/") + todo
+    return seen
+
+
+def always_writable() -> list[Path]:
+    """What a node can write with no grant, and what is still there afterwards. Measured on Claude
+    Code 2.1.357: its own temporary directory, the worktree, and the run directory."""
+    tmp = [os.environ.get("CLAUDE_CODE_TMPDIR"), os.environ.get("TMPDIR"), "/tmp"]
+    return [*(Path(t) / f"claude-{os.getuid()}" for t in tmp if t),
+            ROOT / ".worktrees", ROOT / ".factory/runs"]
+
+
+def agent_path() -> str | None:
+    raw = os.environ.get("FACTORY_AGENT", "").strip() or "claude"
+    return shutil.which(str(ROOT / raw) if "/" in raw else raw, path=safe_path())
+
+
+def runs_outside() -> list[tuple[str, str, bool]]:
+    """(what, path, is all below it loaded too?) of all that runs or is loaded outside a jail."""
+    out = [("the repository", str(ROOT), True), ("its git directory", str(safegit._where(ROOT)[1]), True)]
+    path = safe_path().split(os.pathsep)
+    for name, entries in (("PATH", path), *((n, os.environ.get(n, "").split(os.pathsep)) for n in (
+            "PYTHONPATH", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX"))):
+        out += [(f"the {name} entry", p, True) for p in entries if os.path.isabs(p)]
+    for d in dict.fromkeys(path):            # a command there may be a link to anywhere
+        with contextlib.suppress(OSError), os.scandir(d) as found:
+            out += [("the command", e.path, False) for e in found if e.is_symlink()]
+    out += [("Python's", p, True) for p in (sys.prefix, sys.base_prefix, site.getusersitepackages(),
+                                            *sys.path) if os.path.isabs(p)]
+    out.append(("the Python that runs the factory,", sys.executable, False))
+
+    said = [os.environ.get(n, "") for n in ("FACTORY_RUNNER", "FACTORY_NOTIFY_CMD", "FACTORY_HEALTH_CMD")]
+    agent = agent_path()
+    if agent:
+        out.append(("the agent", agent, False))
+        with contextlib.suppress(OSError), open(agent, "rb") as f:
+            head = f.read(65536)
+            said += [head.decode("utf-8", "replace")] if head.startswith(b"#!") else []     # a wrapper
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    out.append(("the agent's configuration", os.path.abspath(cfg), True))
+    # `fetch` and `push` start the programs your git configuration names for them.
+    config = safegit._raw(ROOT, "config", "--list", "--show-origin", "-z").split("\0")
+    out += [("git's configuration", os.path.join(ROOT, o[5:]), False)
+            for o in dict.fromkeys(config[::2]) if o.startswith("file:")]
+    said += [item.partition("\n")[2] for item in config[1::2]
+             if re.match(r"credential\..*helper\n|core\.(sshcommand|askpass)\n", item)]
+    out += [("a command that names", os.path.expanduser(p), False) for text in said
+            for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", os.path.expandvars(text))]
+    return out
+
+
+def check_nothing_that_runs_is_writable() -> None:
+    """A node that can write `python` where the runner looks for it IS the runner: outside every
+    wall, with your rights. So nothing that runs out there may lie where a node can write."""
+    grants = [(p, os.path.realpath(p)) for p in listed("FACTORY_SANDBOX_WRITE")]
+    free = [(p, os.path.realpath(p)) for p in always_writable()]
+    for what, path, below in runs_outside():
+        names, real = steps(path), os.path.realpath(path)
+        for p, w in grants:
+            if any(f"{n}/".startswith(f"{w}/") for n in names) or below and within(w, real):
+                raise Refused(f"FACTORY_SANDBOX_WRITE names {p}, which overlaps {what} {path}, so a "
+                              f"node could replace what the runner runs or loads from there. Name "
+                              f"only the cache itself, such as ~/.cargo/registry and not ~/.cargo, "
+                              f"or a directory outside the repository that holds nothing you run")
+        for p, w in free:
+            if any(f"{n}/".startswith(f"{w}/") for n in names):
+                raise Refused(f"{what} {path} lies in {p}, which every node can write, so a node "
+                              f"could replace what the runner runs or loads from there. Move it")
 
 
 # ------------------------------------------------------------------------------ check
@@ -201,7 +291,7 @@ def check_agent() -> None:
     """
     raw = os.environ.get("FACTORY_AGENT", "").strip() or "claude"
     need = ".".join(map(str, MIN_CLAUDE))
-    agent = shutil.which(str(ROOT / raw) if "/" in raw else raw)
+    agent = agent_path()
     if not agent:
         raise Refused(f"FACTORY_AGENT is {raw!r}, which is not an executable here")
     try:
@@ -248,6 +338,7 @@ def check(base: str | None) -> None:
 
     for name in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ"):
         granted(name)
+    check_nothing_that_runs_is_writable()
 
     files = scenario_files(h)
     if h.is_dir():
@@ -374,6 +465,7 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
     The key names are Claude Code's own: code.claude.com/docs/en/settings-reference.
     """
     holdout_dir()                  # refuses when it is not set; hidden() would just leave it out
+    check_nothing_that_runs_is_writable()
     for project in dict.fromkeys((cwd / ".claude/settings.json", ROOT / ".claude/settings.json")):
         check_project_settings(project)
     if (cwd / ".git").is_file():

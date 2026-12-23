@@ -234,6 +234,9 @@ FACTORY_NODE_DOMAINS="${FACTORY_NODE_DOMAINS:-}"
 # Directories outside the worktree that a node's shell may write, for a build cache such as
 # ~/.cargo/registry or ~/.npm. They must exist already. The full gate gets a COPY of each, thrown away
 # when it ends, so keep them small enough to copy.
+# Name the cache and nothing above it: ~/.cargo holds ~/.cargo/bin, and a node that can write
+# `python` there is the runner. So one that overlaps this repository, PATH, PYTHONPATH, Python, the
+# agent or a command named in this file is refused.
 FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 
 # --- the jail the full gate runs in ------------------------------------------
