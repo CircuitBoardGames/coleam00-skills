@@ -53,7 +53,8 @@ def _gate(tmp_path, pr, issue, assumption_key, state=STATE, chmod_assumption=Non
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    shutil.copy(FACTORY / "gate.sh", repo / "factory/gate.sh")
+    for name in ("gate.sh", "git.sh", "safegit.py", "jail.py"):
+        shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / "factory/config.sh").write_text(CONFIG, encoding="utf-8")
     (repo / "factory/state.py").write_text(state.format(issue=issue), encoding="utf-8")
     (repo / "factory/merge.sh").write_text('echo "$1" > .merged\n', encoding="utf-8")
