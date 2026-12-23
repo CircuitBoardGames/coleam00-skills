@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import glob
 import json
 import os
 import re
@@ -100,6 +101,9 @@ def granted(name: str) -> list[Path]:
         if not p.exists():
             raise Refused(f"{name} names {p}, which does not exist")
         showable(p, f"{name} names")
+        if within(ROOT, os.path.realpath(p)):
+            raise Refused(f"{name} names {p}, which is or contains the repository, with its .git and "
+                          f"what git ignores, such as .env")
         names = [f"{n}/" for n in steps(p)]
         # Looking where it leads is not enough: a node that can write above it puts a link there,
         # and the next node is shown whatever the link names. So nobody may be able to.
@@ -450,6 +454,16 @@ def credentials() -> list[str]:
     return spelled(paths)
 
 
+def secret_files(cwd: Path) -> list[str]:
+    """The files FACTORY_SECRET_FILES names, in the root checkout and in the node's own directory.
+
+    There only one that exists: a node that makes itself an .env for its tests may use it.
+    """
+    names = os.environ.get("FACTORY_SECRET_FILES", "").split()
+    found = [p for top in (ROOT, cwd) for n in names for p in glob.glob(os.path.join(glob.escape(str(top)), n))]
+    return spelled([*(ROOT / n for n in names), *found])
+
+
 def shown_to_a_node(cwd: Path, rundir: Path) -> list[str]:
     """What is left of the home for a node's shell. Claude Code lets the narrower rule win, and one
     of these where both name the same path, so none may contain, or be in, what stays hidden."""
@@ -498,8 +512,9 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
         if within(ROOT, c):
             raise Refused(f"the repository is in {c}, where credentials are kept, so no node may "
                           f"read there. Move the repository")
+    secrets = secret_files(cwd)
     deny = []
-    for p in [*hidden(), *credentials()]:
+    for p in [*hidden(), *credentials(), *secrets]:
         deny += [f"Read(/{p})", f"Read(/{p}/**)"]
     return {
         # Your git configuration is in the home. On macOS git stops at a file it may not open.
@@ -518,7 +533,7 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
             "allowUnsandboxedCommands": False,  # no retry outside it
             "autoAllowBashIfSandboxed": False,  # the node's tool allowlist still decides
             "filesystem": {
-                "denyRead": spelled([os.path.expanduser("~"), *hidden()]),
+                "denyRead": [*spelled([os.path.expanduser("~"), *hidden()]), *secrets],
                 "allowRead": shown_to_a_node(cwd, rundir),
                 "denyWrite": guarded,
                 "allowWrite": spelled(granted("FACTORY_SANDBOX_WRITE")),

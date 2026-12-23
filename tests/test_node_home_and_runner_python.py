@@ -422,6 +422,44 @@ def test_a_leak_beside_a_cache_is_still_one(at_home):
     assert rc == 1 and f"does not hide {r.home}/.ssh" in out, out
 
 
+# ------------------------------------------------------------- .env in the root checkout
+@needs_bwrap
+def test_no_node_reads_the_files_the_secret_list_names(at_home):
+    r = at_home
+    (r.root / ".gitignore").write_text(".env*\nsecrets.json\ncredentials.json\nlocal.key\n.factory/\n.worktrees/\napps/web/.env\n")
+    (r.root / "apps/web").mkdir(parents=True)
+    (r.root / "apps/web/index").write_text("x")
+    r.commit("ignore")
+    tree = r.tree()
+    (r.home / "real-key").write_text(SECRET)
+    (r.root / "local.key").symlink_to(r.home / "real-key")
+    paths = [r.root / ".env", r.root / "secrets.json", r.root / ".env.local", r.root / "apps/web/.env", tree / ".env"]
+    for p in paths:
+        p.write_text(SECRET)
+    env = {"FACTORY_SECRET_FILES": ".env* secrets.json credentials.json local.key apps/web/.env"}
+    s = _settings(r, tree, **env)
+    hidden = [str(p) for p in (*paths, r.root / "local.key", r.home / "real-key", r.root / "credentials.json")]
+    for p in hidden:
+        assert f"Read(/{p})" in s["permissions"]["deny"] and p in s["sandbox"]["filesystem"]["denyRead"], p
+    # The worktree has none at first, and one the node's own tests make stays usable.
+    assert str(tree / "secrets.json") not in s["sandbox"]["filesystem"]["denyRead"]
+    # The runner exports the list, so its own nodes get this too.
+    said = json.loads(r.sh("bash", "-c", '. factory/config.sh; python factory/isolation.py settings "$PWD" "$PWD/.factory/runs"')[1])
+    assert str(r.root / ".env") in said["sandbox"]["filesystem"]["denyRead"]
+
+
+@needs_bwrap
+def test_the_gate_does_not_show_them(at_home):
+    r = at_home
+    (r.root / ".env").write_text(SECRET)
+    (r.root / "harness/ci.py").write_text("import os\nprint('THERE' if os.path.exists('.env') else 'ABSENT')\n")
+    rc, out = r.isolation("gate", ".", "--", "python", "harness/ci.py")
+    assert rc == 0 and "ABSENT" in out, out
+    for path in (r.root, r.home / "repo/../repo"):
+        rc, out = r.isolation("gate", ".", "--", "python", "harness/ci.py", FACTORY_GATE_READ=f"{path}")
+        assert rc == 1 and "contains the repository" in out and "THERE" not in out, out
+
+
 # --------------------------------------------------------------------------------- M-1
 LOCKED = "os.makedirs('t/locked'); open('t/locked/f', 'w').write('x'); os.chmod('t/locked', 0)"
 

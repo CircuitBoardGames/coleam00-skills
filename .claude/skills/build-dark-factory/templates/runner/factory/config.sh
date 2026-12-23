@@ -267,7 +267,9 @@ FACTORY_GATE_ENV="${FACTORY_GATE_ENV:-}"
 FACTORY_GATE_NETWORK="${FACTORY_GATE_NETWORK:-0}"
 
 # Config files that must be git-ignored before any node that can commit runs. An empty
-# `git check-ignore` result means your next run publishes your key.
+# `git check-ignore` result means your next run publishes your key. No node can read them either, by
+# shell or by file tool. Paths from the top of the repository: a key in apps/web/.env or .env.local
+# is protected once it is named here.
 FACTORY_SECRET_FILES="${FACTORY_SECRET_FILES:-.env secrets.json credentials.json}"
 
 # --- EXPORT, or half of the above is decoration -----------------------------------

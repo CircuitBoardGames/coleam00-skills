@@ -261,8 +261,8 @@ does not take it back.
   `~/notes.txt` or `~/work/other-repo/.env` can be read, and pushed. Add your own places to that
   list, or run the factory as a user whose home holds only the factory.
 - **Outside the home a node reads what you can read**: `/etc`, other disks, another user's open
-  files, a credential kept elsewhere. In the repository it also reads what git ignores, such as
-  `.env` in the root checkout, and `.git/config`: keep no token in a remote's URL.
+  files, a credential kept elsewhere. In the repository it reads `.git/config`, so keep no token in a
+  remote's URL, and whatever git ignores, except the files `FACTORY_SECRET_FILES` names: add yours.
 - **What you name in a `FACTORY_GATE_` setting is given away**, to code no human has read. With
   `FACTORY_GATE_NETWORK=1` that is the internet, your network, and every service on this machine
   that asks for no password.
