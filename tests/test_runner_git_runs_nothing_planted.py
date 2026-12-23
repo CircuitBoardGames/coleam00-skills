@@ -178,7 +178,7 @@ def test_a_program_your_configuration_names_is_not_started(repo, kind):
     assert repo.ran() == ""
     if attr is _conflict:
         # Off must not read as "merged cleanly".
-        assert p.returncode != 0, p.stdout + p.stderr
+        assert p.returncode != 0 and "CONFLICT" in p.stdout + p.stderr, p.stdout + p.stderr
         repo.plain("rebase", "--abort", cwd=repo.wt, check=False)
         repo.plain("reset", "-q", "--hard", cwd=repo.wt)
         repo.ran()
@@ -199,7 +199,7 @@ def test_no_pager_is_started_on_a_terminal(repo, key):
     repo.env.update(TERM="xterm")
     for git, fires in ((repo.safe, False), (repo.plain, True)):
         main, tty = pty.openpty()
-        git("log", "-1", capture_output=False, stdout=tty, stderr=tty)
+        assert git("log", "-1", capture_output=False, stdout=tty, stderr=tty).returncode == 0
         os.close(tty)
         os.close(main)
         assert bool(repo.ran()) is fires, git
@@ -329,7 +329,8 @@ def test_a_program_that_calls_git_itself_gets_the_same_switches(repo, tmp_path):
 @pytest.mark.parametrize("driver", [(), (("diff.d.textconv", "cat"),)], ids=["ordinary", "textconv"])
 def test_a_node_sees_the_diff_it_is_asked_to_review(repo, driver):
     """With what git.sh exports, on a branch that has a change. It ended in "external diff died", the node
-    carried on, and the lap was green."""
+    carried on, and the lap was green.
+    PASSES ON BASE: git.sh came with the change that broke this, so the base has nothing to export."""
     _attr(repo, "diff=d")
     repo.plain("add", "-A", cwd=repo.wt)
     repo.plain("commit", "-q", "-m", "change", cwd=repo.wt)
