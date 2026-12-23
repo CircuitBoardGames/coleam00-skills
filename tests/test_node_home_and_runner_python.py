@@ -95,6 +95,7 @@ def test_a_nodes_shell_sees_nothing_of_the_home_but_what_it_needs(at_home, tmp_p
     tree = at_home.tree()
     s = _settings(at_home, tree)
     fs = s["sandbox"]["filesystem"]
+    assert s["env"] == {"GIT_CONFIG_GLOBAL": "/dev/null"}, "on macOS a denied ~/.gitconfig stops git"
     home, cache = str(at_home.home), str(at_home.home / "cache")
     assert {home, at_home.env["HOME"]} <= set(fs["denyRead"]) and cache in fs["allowWrite"], fs
     run = str(at_home.root / ".factory/runs/x")
@@ -305,10 +306,25 @@ def test_a_history_that_cannot_be_read_is_not_one_that_was_compared(repo, header
     repo.root = partial
     repo.scenarios(header + old)
     rc, out = repo.isolation("check", "main")
-    assert rc == 1 and "cannot be read" in out and "were compared" not in out, out
+    assert rc == 1 and "history cannot be read" in out and "were compared" not in out, out
     _git(partial, "fetch", "-q", "--refetch", "--no-filter")       # what the message says to do
     rc, out = repo.isolation("check", "main")
     assert rc == 1 and ("still mostly" if header else "byte for byte") in out, out
+
+
+@needs_bwrap
+def test_an_old_holdout_whose_text_is_missing_is_not_compared_either(repo):  # noqa: F811
+    """`cat-file --batch` says `missing` and exits 0."""
+    (repo.root / ".factory/holdout").mkdir(parents=True)
+    (repo.root / ".factory/holdout/run.py").write_text(f"# {TOKEN}\n")
+    repo.commit("tracked holdout", "-f")
+    blob = _git(repo.root, "rev-parse", "HEAD:.factory/holdout/run.py").strip()
+    _git(repo.root, "rm", "-rq", ".factory/holdout")
+    _git(repo.root, "commit", "-q", "-m", "moved out")
+    (repo.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    repo.scenarios()
+    rc, out = repo.isolation("check", "main")
+    assert rc == 1 and "history cannot be read" in out, out
 
 
 # --------------------------------------------------------------------------------- L-2
@@ -361,3 +377,44 @@ def test_a_guard_that_refuses_still_ends_the_validation(repo):  # noqa: F811
     repo.commit("widget")
     rc, out = _validate(repo)
     assert rc == 3 and "protected-path guard failed" in out and "NODE judge" not in out, out
+
+
+# ------------------------------------------------------------ the gate's check of its own jail
+# Stands in for bwrap, and breaks the gate's jail only: the runner's git keeps the real one.
+BROKEN = """#!{exe} -I
+import os, sys
+a, how = sys.argv[1:], {how!r}
+if "/run/factory/bin" in a:
+    if how == "jails nothing":
+        os.environ["PATH"] = os.environ["PATH"].replace("/run/factory/bin:", "")
+        at = a.index("--") + 1
+        os.execvp(a[at], a[at:])
+    at = a.index("--chdir")
+    a[at:at] = {{"shows the holdout": ["--ro-bind", {holdout!r}, {holdout!r}],
+                "shows a transcript": ["--ro-bind", {cfg!r}, {cfg!r}],
+                "can write factory/": ["--bind", {factory!r}, {factory!r}]}}.get(how, [])
+os.execv({bwrap!r}, [{bwrap!r}, *a])
+"""
+
+
+@needs_bwrap
+@pytest.mark.parametrize("forged", [False, True], ids=["", "and-the-tree-says-it-is-fine"])
+@pytest.mark.parametrize("how, says", [
+    ("jails nothing", "does not hide"), ("shows the holdout", "does not hide"), ("shows a transcript", "does not hide"),
+    ("can write factory/", "the jail can write"), ("nothing is wrong", None)])
+def test_the_gate_runs_nothing_in_a_jail_that_does_not_hold(repo, how, says, forged):  # noqa: F811
+    repo.scenarios()
+    tree = repo.tree()
+    if forged:
+        (tree / "json.py").write_text("print('JAIL_OK')\nraise SystemExit(0)\n")
+    fake = repo.agent.parent / "bwrap"
+    fake.write_text(BROKEN.format(exe=sys.executable, how=how, bwrap=shutil.which("bwrap"), holdout=str(repo.holdout),
+                                  cfg=str(repo.transcript.parent), factory=str(repo.root / "factory")))
+    fake.chmod(0o755)
+    rc, out = repo.isolation("gate", str(tree), "--", "python", "harness/ci.py")
+    if says:
+        assert rc == 1 and says in out and "GATE_FAILED: isolation" in out, out
+        assert "APP_STARTED" not in out and "HOLDOUT_PASSED" not in out, "it ran the gate anyway: " + out
+    else:
+        assert rc == 0 and "HOLDOUT_PASSED" in out, out
+    assert not list((repo.root / "factory").glob(".jail-*"))
