@@ -327,13 +327,20 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
   log "NODE_OK $name"
 }
 
+# A node can leave a directory nobody may enter, as a test of permissions does, and `rm` fails on
+# it. Under `set -e` that ended the run with no escalation, and every later lap on the issue too.
+delete_tree() {         # delete_tree <worktree>
+  chmod -R u+rwX "$1" 2>/dev/null || true
+  rm -rf "$1" || true
+}
+
 # A node can leave a git repository inside its worktree, and git would then run that
 # repository's configuration. safegit.py refuses every command there; this says so up front,
 # because `git status` refused reads as "the node changed nothing".
 refuse_nested_repository() {   # refuse_nested_repository <worktree>
   local why
   why="$(python factory/safegit.py check-tree "$1" 2>&1)" && return 0
-  rm -rf "$1"
+  delete_tree "$1"
   git worktree prune >/dev/null 2>&1 || true
   escalate "$why"
 }
@@ -348,9 +355,8 @@ refuse_nested_repository() {   # refuse_nested_repository <worktree>
 prepare_worktree_path() {   # prepare_worktree_path <path>
   local wt="$1"
   git worktree remove "$wt" --force >/dev/null 2>&1 || true
+  delete_tree "$wt"
   git worktree prune >/dev/null 2>&1 || true
-  [ -e "$wt" ] && rm -rf "$wt"
-  return 0
 }
 
 # --- the per-target lock, for runs started BY HAND ---------------------------

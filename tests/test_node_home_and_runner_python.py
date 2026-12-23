@@ -221,3 +221,28 @@ def test_no_script_starts_python_before_that():
         code = [line for line in p.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
         first = next((line for line in code if re.search(r"git\.sh|\bpython3?\b", line)), "")
         assert p.name in ("git.sh", "config.sh") or "git.sh" in first, (p.name, first)
+
+
+# --------------------------------------------------------------------------------- M-1
+LOCKED = "os.makedirs('t/locked'); open('t/locked/f', 'w').write('x'); os.chmod('t/locked', 0)"
+
+
+@needs_bwrap
+def test_a_directory_nobody_may_enter_ends_the_lap_out_loud(repo):  # noqa: F811
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md", NODE_EVIL=LOCKED)
+    assert rc == 3 and "ESCALATE: GIT_REFUSED: cannot look for a repository" in out, out
+    assert "cannot look for a repository" in (repo.root / ".factory/needs-human.md").read_text()
+    assert "state: needs-human" in (repo.root / "issues/0001-widget.md").read_text()
+    assert not list((repo.root / ".worktrees").glob("*")), out
+
+
+@needs_bwrap
+def test_a_lap_starts_on_what_an_earlier_one_could_not_delete(repo):  # noqa: F811
+    """A run that was killed, or an older runner, left its worktree with such a directory in it."""
+    _git(repo.root, "worktree", "add", "-q", "--detach", ".worktrees/i0001")
+    locked = repo.root / ".worktrees/i0001/t/locked"
+    locked.mkdir(parents=True)
+    (locked / "f").write_text("x")
+    locked.chmod(0)
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md")
+    assert rc == 0 and "COMMITTED" in out, out
