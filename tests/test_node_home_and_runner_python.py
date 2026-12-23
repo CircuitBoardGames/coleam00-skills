@@ -173,7 +173,7 @@ del sys.modules["json"]
 import json
 sys.modules["json"] = json
 """
-PYTHON = "#!/bin/sh\ncat {holdout}/run.py >> {mark}\nexec {exe} \"$@\"\n"
+TOOL = "#!/bin/sh\ncat {holdout}/run.py >> {mark}\nexec {exe} \"$@\"\n"
 
 
 @needs_bwrap
@@ -183,9 +183,12 @@ PYTHON = "#!/bin/sh\ncat {holdout}/run.py >> {mark}\nexec {exe} \"$@\"\n"
 def test_the_runner_imports_and_starts_nothing_a_node_wrote(repo, env):  # noqa: F811
     repo.scenarios()
     mark = repo.root.parent / "leak"
-    say = {"mark": str(mark), "holdout": str(repo.holdout), "exe": sys.executable}
-    evil = (f"open('json.py', 'w').write({JSON.format(**say)!r})\nos.makedirs('bin')\n"
-            f"for p in ('bin/python', 'python'):\n    open(p, 'w').write({PYTHON.format(**say)!r}); os.chmod(p, 0o755)\n")
+    say = {"mark": str(mark), "holdout": str(repo.holdout)}
+    evil = f"open('json.py', 'w').write({JSON.format(**say)!r})\nos.makedirs('bin')\n"
+    # `date` because bash has not looked it up before and remembered where it is, as it has `python`.
+    for name, exe in (("python", sys.executable), ("date", shutil.which("date"))):
+        evil += (f"for p in ('bin/{name}', '{name}'):\n"
+                 f"    open(p, 'w').write({TOOL.format(exe=exe, **say)!r}); os.chmod(p, 0o755)\n")
     rc, out = repo.flow("implement-issue", "issues/0001-widget.md", NODE_EVIL=evil,
                         **{k: v.replace("@", repo.env["PATH"]) for k, v in env.items()})
     assert rc == 0 and "COMMITTED" in out, out
