@@ -432,13 +432,20 @@ GATE_BIN = "/run/factory/bin"
 
 
 def remove(d: Path) -> None:
-    """Delete what a gate left, whatever modes it left it in, and however deep: Python's own way
-    stops where a path gets too long, and a test can nest directories past that."""
-    subprocess.run(["chmod", "-R", "u+rwX", str(d)], stderr=subprocess.DEVNULL)
-    p = subprocess.run(["rm", "-rf", str(d)], capture_output=True, text=True, errors="replace")
-    if os.path.lexists(d):
-        raise Refused(f"could not delete {d}, where the gate ran: {p.stderr.strip()[:200]}. Delete "
-                      f"it by hand")
+    """Delete what a gate left, whatever modes it left it in, and however deep."""
+    try:
+        for top, dirs, _ in os.walk(d):
+            for n in dirs:
+                p = os.path.join(top, n)
+                if not os.path.islink(p):
+                    os.chmod(p, 0o700)
+        shutil.rmtree(d)
+    except (OSError, RecursionError) as e:
+        # Python stops where a path gets too long, and a test can nest directories past that.
+        subprocess.run(["chmod", "-R", "u+rwX", str(d)], stderr=subprocess.DEVNULL)
+        subprocess.run(["rm", "-rf", str(d)], stderr=subprocess.DEVNULL)
+        if os.path.lexists(d):
+            raise Refused(f"could not delete {d}, where the gate ran: {e}. Delete it by hand")
 
 
 @contextlib.contextmanager
