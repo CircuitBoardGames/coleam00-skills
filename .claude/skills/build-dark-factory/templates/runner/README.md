@@ -146,7 +146,7 @@ builds four walls, and refuses to start a workflow on a holdout inside the repo 
 
 | What runs a model's code | Where it runs |
 |---|---|
-| every node: `sort`, `prime`, `plan`, `implement`, `review`, `judge`, `fix` | Claude Code's sandbox, started by the one `node()` call: holdout unreadable, no unsandboxed retry, no network, writes only in its worktree and run directory |
+| every node: `sort`, `prime`, `plan`, `implement`, `review`, `judge`, `fix` | Claude Code's sandbox, started by the one `node()` call: holdout unreadable, nothing of your home but the repository and what you name, no unsandboxed retry, no network, writes only in its worktree and run directory |
 | the full gate, `$FACTORY_VALIDATE_CMD` | a jail (`bwrap`, or `sandbox-exec` on macOS) holding the system, the Python that runs the factory, and a copy of what is committed. No holdout, no home, no `.git`, no environment of yours, no network but its own loopback. Everything it can write is deleted when it ends |
 | the app, while the holdout drives it | the same jail. The holdout itself runs outside it, started by the runner and nothing else |
 | the runner's own `git`, on trees the nodes wrote | `factory/safegit.py`: see below |
@@ -160,7 +160,7 @@ program, such as `sandbox`, `env` or `apiKeyHelper`: keep those in `.claude/sett
 which nodes do not load.
 
 **The gate gets what you name, and a builder's test can read all of that.** A toolchain in your
-home or under `/opt` goes in `FACTORY_GATE_READ`, a variable in `FACTORY_GATE_ENV`, a build cache
+home or under `/opt` goes in `FACTORY_GATE_READ`, which the nodes' shells see too, a variable in `FACTORY_GATE_ENV`, a build cache
 in `FACTORY_SANDBOX_WRITE`, of which the gate gets a throwaway copy. A gate that calls `git` finds
 no repository. `FACTORY_GATE_NETWORK=1` opens the network, and `config.sh` says what that gives
 away. The gate runs on a fresh checkout, so a project that installs packages needs one of the
@@ -251,6 +251,15 @@ does not take it back.
 - **Claude Code's documentation says its sandbox "isn't a security boundary".** It stops a
   model that reaches for the answers. For a determined attacker, run the factory in a container
   or VM, or keep the holdout under a different user.
+- **A node's file tools can read most of your home.** Its shell sees none of it but the repository
+  and what you name. `Read`, `Grep` and `Glob` do not run in the sandbox, and a rule against the
+  whole home would close a repository inside it. So they are refused the usual places for credentials
+  and shell history, the `CREDENTIALS` list in `isolation.py`, and nothing else: a key in
+  `~/notes.txt` or `~/work/other-repo/.env` can be read, and pushed. Add your own places to that
+  list, or run the factory as a user whose home holds only the factory.
+- **Outside the home a node reads what you can read**: `/etc`, other disks, another user's open
+  files, a credential kept elsewhere. In the repository it also reads what git ignores, such as
+  `.env` in the root checkout, and `.git/config`: keep no token in a remote's URL.
 - **What you name in a `FACTORY_GATE_` setting is given away**, to code no human has read. With
   `FACTORY_GATE_NETWORK=1` that is the internet, your network, and every service on this machine
   that asks for no password.

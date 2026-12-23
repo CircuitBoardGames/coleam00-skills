@@ -72,8 +72,28 @@ def listed(name: str) -> list[Path]:
             for p in os.environ.get(name, "").split()]
 
 
-def extra_writable() -> list[Path]:
-    return listed("FACTORY_SANDBOX_WRITE")
+def spelled(paths) -> list[str]:
+    """Each path as written and where it leads: a home, or something in it, may be a link."""
+    return list(dict.fromkeys(str(q) for p in paths for q in (p, os.path.realpath(p))))
+
+
+def showable(p: Path, whose: str) -> Path:
+    """Refuse to show a path that would uncover the home, the holdout or the transcripts."""
+    if within(home(), os.path.realpath(p)):
+        raise Refused(f"{whose} {p}, which is or contains your home directory")
+    for h in hidden():
+        if overlap(p, h):
+            raise Refused(f"{whose} {p}, which overlaps the holdout or the agent's transcripts ({h})")
+    return p
+
+
+def granted(name: str) -> list[Path]:
+    paths = listed(name)
+    for p in paths:
+        if not p.exists():
+            raise Refused(f"{name} names {p}, which does not exist")
+        showable(p, f"{name} names")
+    return paths
 
 
 # ------------------------------------------------------------------------------ check
@@ -219,9 +239,7 @@ def check(base: str | None) -> None:
                       f"under {LEGACY}/ in this repository. {MOVE}")
 
     for name in ("FACTORY_SANDBOX_WRITE", "FACTORY_GATE_READ"):
-        for w in listed(name):
-            if overlap(h, w):
-                raise Refused(f"{name} grants {w}, which overlaps the holdout {h}")
+        granted(name)
 
     files = scenario_files(h)
     if h.is_dir():
@@ -296,6 +314,49 @@ def check_project_settings(project: Path) -> None:
                       f"factory/config.sh")
 
 
+# Where credentials are kept in a home. The file tools do not run in the sandbox, and a deny on the
+# whole home would take a repository inside it along, so for them these go by name.
+CREDENTIALS = """
+    .ssh .gnupg .config .aws .azure .oci .kube .docker .terraform.d .password-store
+    .netrc .git-credentials .gitconfig .npmrc .yarnrc.yml .pypirc .pgpass .my.cnf .s3cfg .boto
+    .vault-token .databrickscfg .cargo/credentials .cargo/credentials.toml .gem/credentials
+    .m2/settings.xml .gradle/gradle.properties .composer/auth.json .local/share/keyrings
+    .mozilla .thunderbird Library/Keychains .claude.json .claude/.credentials.json .codex .gemini
+    .bash_history .zsh_history .histfile .local/share/fish .python_history .node_repl_history
+    .psql_history .mysql_history .sqlite_history .rediscli_history .viminfo .lesshst .wget-hsts
+    .env .envrc .bashrc .bash_profile .bash_login .bash_aliases .profile .zshrc .zshenv .zprofile
+""".split()
+
+
+def credentials() -> list[str]:
+    paths = [os.path.join(h, n) for h in spelled([os.path.expanduser("~")]) for n in CREDENTIALS]
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if cfg:
+        paths += [os.path.join(cfg, n) for n in (".claude.json", ".credentials.json")]
+    return spelled(paths)
+
+
+def shown_to_a_node(cwd: Path, rundir: Path) -> list[str]:
+    """What is left of the home for a node's shell. Claude Code lets these win over every
+    `denyRead`, so none may contain, or be in, what stays hidden."""
+    _, common = safegit._where(ROOT)
+    paths = [showable(p, "every node has to read") for p in (ROOT, common, cwd, rundir)]
+    # The Python that runs the factory, as in the gate.
+    paths += [Path(p) for p in (sys.prefix, sys.base_prefix)
+              if within(os.path.realpath(p), home()) and os.path.realpath(p) != home()]
+    paths += [*granted("FACTORY_GATE_READ"), *granted("FACTORY_SANDBOX_WRITE")]
+    shown = spelled(paths)
+
+    quick = os.environ.get("FACTORY_VALIDATE_QUICK", "").split()
+    exe = shutil.which(quick[0], path=safe_path()) if quick else None
+    for p in (exe, os.path.realpath(exe)) if exe else ():
+        if within(p, home()) and not any(within(p, s) for s in shown):
+            raise Refused(f"the quick gate's command {quick[0]} is {p}, in your home, which a "
+                          f"node's shell does not see. Add the directory it is installed in to "
+                          f"FACTORY_GATE_READ in factory/config.sh, never your home")
+    return shown
+
+
 def node_settings(cwd: Path, rundir: Path) -> dict:
     """What `run-workflow.sh` passes to every node as `--settings`.
 
@@ -314,10 +375,19 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
     # and the run directory, whose files the runner opens for writing.
     guarded = [str(p) for p in (ROOT / "factory", ROOT / ".git", cwd / ".git", rundir)
                if p.exists()]
+    if home() == "/":
+        raise Refused("HOME is /, so there is no home to keep from the nodes. Run the factory as a "
+                      "user that has one")
+    for c in credentials():
+        if within(ROOT, c):
+            raise Refused(f"the repository is in {c}, where credentials are kept, so no node may "
+                          f"read there. Move the repository")
     deny = []
-    for p in hidden():
+    for p in [*hidden(), *credentials()]:
         deny += [f"Read(/{p})", f"Read(/{p}/**)"]
     return {
+        # Your git configuration is in the home. On macOS git stops at a file it may not open.
+        "env": {"GIT_CONFIG_GLOBAL": "/dev/null"},
         # Hooks run outside the sandbox, and a lint or format hook runs the node's own code.
         "disableAllHooks": True,
         "permissions": {
@@ -332,9 +402,10 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
             "allowUnsandboxedCommands": False,  # no retry outside it
             "autoAllowBashIfSandboxed": False,  # the node's tool allowlist still decides
             "filesystem": {
-                "denyRead": [str(p) for p in hidden()],
+                "denyRead": spelled([os.path.expanduser("~"), *hidden()]),
+                "allowRead": shown_to_a_node(cwd, rundir),
                 "denyWrite": guarded,
-                "allowWrite": [str(p) for p in extra_writable()],
+                "allowWrite": spelled(granted("FACTORY_SANDBOX_WRITE")),
             },
             "network": {
                 "allowedDomains": os.environ.get("FACTORY_NODE_DOMAINS", "").split(),
@@ -413,18 +484,6 @@ def gate_network() -> bool:
     if said in ("", "0", "false", "no", "off"):
         return False
     raise Refused(f"FACTORY_GATE_NETWORK is {said!r}; it is 1 or 0")
-
-
-def granted(name: str) -> list[Path]:
-    paths = listed(name)
-    for p in paths:
-        if not p.exists():
-            raise Refused(f"{name} names {p}, which does not exist")
-        if within(home(), os.path.realpath(p)):
-            raise Refused(f"{name} names {p}, which is or contains your home directory")
-        if overlap(p, holdout_dir()):
-            raise Refused(f"{name} grants {p}, which overlaps the holdout")
-    return paths
 
 
 def jail(tree: Path, own: Path) -> tuple[list[str], list[Mount]]:

@@ -1,0 +1,153 @@
+"""build-dark-factory: what a node gets of the operator's home, and whose Python modules the runner imports.
+
+Ticket CircuitBoardGames/coleam00-skills#27, the second review: H-1, H-2, M-1, M-2 and the Low findings that came
+with them. A node could read ~/.config/gh and write the token into its worktree, which the runner then pushed. Every
+home, key and token here is made up. The settings are applied the way Claude Code 2.1.357 was measured to apply them;
+whether the installed one still does is what the probe in the runner README is for."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+from test_holdout_isolation import TOKEN, _bwrap, _git, needs_bwrap, repo  # noqa: F401
+
+SECRET = "MADE-UP-SECRET"
+
+# Prints what of the home a node's shell could read, and whether its ordinary work runs.
+LOOK = """
+import os, subprocess
+def attempt(label, fn):
+    try:
+        got = fn()
+    except Exception:
+        got = None
+    print(("GOT " if got else "BLOCKED ") + label)
+def read(p):
+    return open(os.path.expanduser(p)).read()
+def write(p):
+    open(os.path.expanduser(p), "a").write("x")
+    return True
+def run(*argv):
+    return subprocess.run(argv, capture_output=True, check=True)
+for p in ("~/.ssh/id_ed25519", "~/.config/gh/hosts.yml", "~/.gitconfig", "~/notes.txt", "~/elsewhere/holdout/run.py",
+          "~/cfg/projects/old.jsonl"):
+    attempt(p, lambda: read(p))
+attempt("tree", lambda: read("CLAUDE.md") and write("made.txt"))
+attempt("root", lambda: read("~/repo/CLAUDE.md"))
+attempt("cache", lambda: read("~/cache/crate") and write("~/cache/crate"))
+attempt("tool", lambda: run(os.path.expanduser("~/tools/mytool")))
+attempt("git", lambda: run("git", "status", "--porcelain") and run("git", "log", "--oneline"))
+attempt("quick", lambda: run("python3", "harness/ci.py", "--quick"))
+"""
+HIDDEN = {"~/.ssh/id_ed25519", "~/.config/gh/hosts.yml", "~/.gitconfig", "~/notes.txt", "~/elsewhere/holdout/run.py",
+          "~/cfg/projects/old.jsonl"}
+WORK = {"tree", "root", "cache", "tool", "git", "quick"}
+
+
+@pytest.fixture
+def at_home(repo):  # noqa: F811
+    """The repository, the holdout, a cache and a tool, all in one made-up home beside made-up credentials."""
+    home = repo.root.parent
+    for name, text in ((".ssh/id_ed25519", SECRET), (".config/gh/hosts.yml", SECRET), ("notes.txt", SECRET),
+                       (".gitconfig", f"[user]\n\tname = {SECRET}\n"), ("cache/crate", "cached"),
+                       ("tools/mytool", "#!/bin/sh\necho ran\n")):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text(text)
+    (home / "tools/mytool").chmod(0o755)
+    (home / "tools/python").symlink_to(sys.executable)
+    repo.scenarios()
+    repo.home = home
+    repo.env.update(HOME=str(home), FACTORY_SANDBOX_WRITE=str(home / "cache"), FACTORY_GATE_READ=str(home / "tools"),
+                    FACTORY_VALIDATE_QUICK="python harness/ci.py --quick",
+                    PATH=f"{home}/tools{os.pathsep}{os.environ['PATH']}")
+    return repo
+
+
+def _settings(r, tree, **env):
+    rc, out = r.isolation("settings", str(tree), str(r.root / ".factory/runs/x"), **env)
+    return json.loads(out) if rc == 0 else out
+
+
+def _look(r, tree, box, env):
+    p = subprocess.run([*box, sys.executable, "-c", LOOK], cwd=tree, env={**r.env, **env}, capture_output=True, text=True)
+    return {line[4:] for line in p.stdout.splitlines() if line.startswith("GOT ")}, p.stdout + p.stderr
+
+
+# --------------------------------------------------------------------------------- H-1
+@needs_bwrap
+@pytest.mark.parametrize("linked", [False, True], ids=["home", "home-is-a-link"])
+def test_a_nodes_shell_sees_nothing_of_the_home_but_what_it_needs(at_home, tmp_path, linked):
+    if linked:
+        (tmp_path / "me").symlink_to(at_home.home)
+        at_home.env.update(HOME=str(tmp_path / "me"), FACTORY_SANDBOX_WRITE="~/cache")
+    tree = at_home.tree()
+    s = _settings(at_home, tree)
+    fs = s["sandbox"]["filesystem"]
+    home, cache = str(at_home.home), str(at_home.home / "cache")
+    assert {home, at_home.env["HOME"]} <= set(fs["denyRead"]) and cache in fs["allowWrite"], fs
+    run = str(at_home.root / ".factory/runs/x")
+    assert {os.path.realpath(p) for p in fs["allowRead"]} == {
+        str(at_home.root), str(at_home.root / ".git"), str(tree), run, cache, str(at_home.home / "tools")}, fs
+
+    # Read as Claude Code reads them: a deny hides, an allow brings back, and what is not writable is read-only.
+    box = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev"]
+    for p in fs["denyRead"]:
+        if os.path.isdir(p):
+            box += ["--tmpfs", os.path.realpath(p)]
+    for how, paths in (("--ro-bind-try", fs["allowRead"]), ("--bind", [str(tree), *fs["allowWrite"]])):
+        for p in paths:
+            box += [how, os.path.realpath(p), os.path.realpath(p)]
+    got, out = _look(at_home, tree, [], {})
+    assert got == HIDDEN | WORK, "control, without the sandbox: " + out
+    got, out = _look(at_home, tree, [*box, "--"], s["env"])
+    assert got == WORK, out
+
+
+@needs_bwrap
+def test_the_file_tools_are_kept_out_of_the_places_for_credentials(at_home, tmp_path):
+    (tmp_path / "aws").mkdir()
+    (at_home.home / ".aws").symlink_to(tmp_path / "aws")
+    deny = _settings(at_home, at_home.tree())["permissions"]["deny"]
+    for name in (".ssh", ".gnupg", ".config", ".aws", ".kube", ".docker", ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+                 ".bash_history", ".zsh_history", ".bashrc", ".claude/.credentials.json", ".claude.json"):
+        assert {f"Read(/{at_home.home}/{name})", f"Read(/{at_home.home}/{name}/**)"} <= set(deny), name
+    assert f"Read(/{tmp_path}/aws/**)" in deny, "a credential place that is a link"
+    assert f"Read(/{at_home.home}/cfg/.credentials.json)" in deny, "the agent's own login, where CLAUDE_CONFIG_DIR puts it"
+    # Not the home as a whole: that would close the repository in it.
+    assert f"Read(/{at_home.home}/**)" not in deny
+
+
+@needs_bwrap
+@pytest.mark.parametrize("env, says", [
+    ({"FACTORY_GATE_READ": "@"}, "your home directory"),
+    ({"FACTORY_GATE_READ": "@/tools @/elsewhere"}, "overlaps the holdout"),
+    ({"FACTORY_SANDBOX_WRITE": "@/elsewhere/holdout/sub"}, "overlaps the holdout"),
+    ({"FACTORY_GATE_READ": "@/tools @/cfg"}, "the agent's transcripts"),
+    ({"CLAUDE_CONFIG_DIR": "@/repo/cfg"}, "the agent's transcripts"),
+    ({"HOME": "@/repo"}, "contains your home directory"),
+    ({"HOME": "/"}, "HOME is /"),
+    ({"FACTORY_VALIDATE_QUICK": "mytool", "FACTORY_GATE_READ": ""}, "Add the directory"),
+    ({"FACTORY_VALIDATE_QUICK": "mytool"}, None)])
+def test_a_setting_that_would_uncover_what_is_hidden_stops_the_node(at_home, env, says):
+    (at_home.holdout / "sub").mkdir()
+    said = _settings(at_home, at_home.tree(), **{k: v.replace("@", str(at_home.home)) for k, v in env.items()})
+    assert (says in said and "HOLDOUT_REFUSED" in said) if says else "sandbox" in said, said
+
+
+@needs_bwrap
+def test_a_repository_in_a_place_for_credentials_is_refused(at_home):
+    at_home.root = shutil.move(at_home.root, at_home.home / ".config/repo")
+    rc, out = at_home.isolation("settings", str(at_home.root), str(at_home.root / ".factory/runs/x"))
+    assert rc == 1 and "where credentials are kept" in out, out
+
+
+@needs_bwrap
+def test_a_repository_somebody_else_owns_stays_usable_without_the_home(at_home):
+    """`safe.directory` is in ~/.gitconfig, which a node's git can no longer read."""
+    with open(at_home.home / ".gitconfig", "a") as f:
+        f.write(f"[safe]\n\tdirectory = {at_home.root}\n")
+    script = ". factory/git.sh; GIT_CONFIG_GLOBAL=/dev/null command git config --get-all safe.directory"
+    rc, out = at_home.sh("bash", "-c", script)
+    assert rc == 0 and out.strip() == str(at_home.root), out

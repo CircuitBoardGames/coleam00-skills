@@ -141,8 +141,13 @@ def _with(env: dict, pairs: list[tuple[str, str]]) -> dict:
 
 
 def environment() -> dict:
-    """os.environ with the overrides in it, for a program that calls git itself, such as gh."""
-    return _with(_clean_env(), overrides(_config(*_where(ROOT))))
+    """os.environ with the overrides in it, for a program that calls git itself, such as gh.
+
+    And with your `safe.directory`: a node's shell sees no home, so not the file that says it.
+    """
+    config = _config(*_where(ROOT))
+    safe = [(k, v) for k, v in config if k == "safe.directory"]
+    return _with(_clean_env(), [*safe, *overrides(config)])
 
 
 def check_tree(tree) -> None:
@@ -236,7 +241,7 @@ def run(*args: str, cwd=ROOT, **kw) -> subprocess.CompletedProcess:
 def main(argv: list[str]) -> int:
     try:
         if argv == ["env"]:
-            env = _with(_clean_env(), overrides(_config(*_where(ROOT))))
+            env = environment()
             base = _clean_env()["GIT_CONFIG_COUNT"]
             print(f"export SAFEGIT_BASE={shlex.quote(base)}")
             for k, v in env.items():

@@ -224,12 +224,15 @@ FACTORY_HOLDOUT_DIR="${FACTORY_HOLDOUT_DIR:-$HOME/.dark-factory/$(basename "$(cd
 # Both empty, and empty is the tightest. Space-separated. Set them HERE and not in
 # .claude/settings.json: the runner refuses a `sandbox` block there.
 #
+# A node's shell sees nothing of your home but this repository, the Python that runs the factory,
+# and what FACTORY_SANDBOX_WRITE and FACTORY_GATE_READ name.
+#
 # Hosts a node's shell may reach. The quick gate is the only thing in a node that would ask,
 # usually for a package registry. Every host here is somewhere a test can send what it reads.
 FACTORY_NODE_DOMAINS="${FACTORY_NODE_DOMAINS:-}"
 
 # Directories outside the worktree that a node's shell may write, for a build cache such as
-# ~/.cargo or ~/.npm. They must exist already. The full gate gets a COPY of each, thrown away
+# ~/.cargo/registry or ~/.npm. They must exist already. The full gate gets a COPY of each, thrown away
 # when it ends, so keep them small enough to copy.
 FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 
@@ -240,7 +243,9 @@ FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 # and the builder's code can read all of it. Space-separated.
 #
 # Directories to show it, read-only: a toolchain in your home (~/.nvm/versions/node/v24.0.0,
-# ~/.rustup) or under /opt. Name the narrowest one. Your home itself is refused.
+# ~/.rustup, ~/.pyenv) or under /opt. Name the narrowest one: a credential inside it is shown too.
+# Your home itself is refused, and so is anything that holds the holdout or the agent's transcripts.
+# The nodes' shells see these as well, because the quick gate needs the same tools.
 FACTORY_GATE_READ="${FACTORY_GATE_READ:-}"
 
 # NAMES of environment variables to pass on, such as JAVA_HOME or DATABASE_URL. Give a test
