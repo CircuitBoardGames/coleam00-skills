@@ -184,8 +184,9 @@ though git itself never looks there: a quick gate must not leave one in the work
 `FetchContent` (`build/_deps/*/.git`) and SwiftPM (`.build/checkouts`) do. Point such a build
 directory outside the tree, at one in `FACTORY_SANDBOX_WRITE`.
 
-When git is refused altogether nothing can be dispatched. You are told that once through
-`FACTORY_NOTIFY_CMD`, not at every tick, and again if it comes back or the reason is another one.
+When git is refused altogether, or `FACTORY_AUTONOMY` is no level, nothing can be dispatched. You are told
+that once through `FACTORY_NOTIFY_CMD`, not at every tick, and again if it comes back or the reason is another
+one.
 
 **See it hold on your machine before believing it**, with a control that must leak:
 
@@ -210,8 +211,10 @@ test for the absence of the word "error".
 
 **Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines. Source
 code with a NUL byte in it is refused: git calls it binary, so nobody would count its lines and the
-judge would not see them. Add the extensions of your language to `SOURCE` in `guard.py` if they are
-missing. A repository that keeps UTF-16 sources has to convert them, or change them by hand.
+judge would not see them. A file is source code by its extension, or when it starts with `#!`. Add the
+extensions of your language to `SOURCE` in `guard.py` if they are missing. A repository that keeps UTF-16
+sources has to convert them, or change them by hand, and so for video files named `.ts`: git shows the judge
+neither. Making such a file executable, or moving it, is not a change to it.
 
 **Editing nodes are leashed by file count, not just line count.** `FACTORY_FILE_CAP`
 catches the failure a line cap cannot see: a refactor node growing a six-file PR into
@@ -225,13 +228,14 @@ output wins and the PR escalates.
 assumption or an uncalibrated threshold passes the gate and is not merged. `gate.sh` writes
 `.factory/holds/<pr>.txt`, the assumption itself is in `.factory/assumptions/<issue>.txt`, and
 `merge.sh` refuses while either is there and prints which. Merge the PR by hand, or `rm` them to let
-the factory do it. Nothing deletes an assumption for you: clear that directory out when you have
+the factory do it. That lets go of this one verdict: if the base branch has moved, the PR is validated again,
+and a threshold that nobody has set holds it again. Nothing deletes an assumption for you: clear that directory out when you have
 merged by hand, because a PR that names no issue is held while it holds any.
 
 **Only the commit that was validated is merged.** `gate.sh` writes it to `.factory/validated/<pr>.txt`
 when it approves, and the next validation removes that record when it starts. A PR whose branch moved
-since, or fell behind the base, or that somebody marked `passed` with no record, goes back to the
-validator. It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
+since, or fell behind the base, or that somebody marked `passed` with no record, or whose merge state
+GitHub has not worked out after half a minute of asking, goes back to the validator. It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
 it is parked at `needs-human` and you are told.
 Any other result, that one included, starts the count again.
 
@@ -244,7 +248,7 @@ also refused while anything is staged in the checkout, because it would go into 
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,
-because a rebase drops what was changed inside them. A refused push ends the validation at `needs-human`, because
+because a rebase drops what was changed inside them. A push that fails twice ends the validation at `needs-human`, because
 `merge.sh` merges what is on origin. A rule that forbids force pushes to `factory/*` does this to every
 PR that falls behind.
 

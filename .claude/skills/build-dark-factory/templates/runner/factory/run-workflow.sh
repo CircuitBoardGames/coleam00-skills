@@ -354,6 +354,13 @@ refuse_unfiltered_files() {    # refuse_unfiltered_files <worktree>
   escalate "$why"
 }
 
+# Before `worktree add -B` moves the local branch to the commit that is on origin.
+say_what_the_local_branch_had() {      # say_what_the_local_branch_had <commit>
+  local old; old="$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
+  [ -z "$old" ] || git merge-base --is-ancestor "$old" "$1" \
+    || log "LOCAL_BRANCH_MOVED $BRANCH was at $old here, which origin does not have; git branch <name> $old brings it back"
+}
+
 # Make a worktree path usable, whatever state a previous run left it in.
 #
 # `git worktree remove --force` can drop git's record and still leave the directory on
@@ -692,9 +699,7 @@ case "$WORKFLOW" in
       if [ "$GH" -eq 1 ]; then
         # From the commit on origin. The local branch of the same name is where this checkout last left
         # it, and rebasing that one deleted from origin whatever a person had pushed since.
-        OLD="$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
-        [ -z "$OLD" ] || git merge-base --is-ancestor "$OLD" "$WAS" \
-          || log "LOCAL_BRANCH_MOVED $BRANCH was at $OLD here, which origin does not have; git branch <name> $OLD brings it back"
+        say_what_the_local_branch_had "$WAS"
         git worktree add -B "$BRANCH" "$WT" "$WAS" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
       else
         git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
@@ -710,9 +715,16 @@ case "$WORKFLOW" in
         # The lease names the commit the rebase started from. Without it git compares with what it
         # fetched last, which a fetch in another process moves on. And a refused push ends here:
         # merge.sh merges what is on origin, so no verdict on the rebased commits could ever merge.
-        if [ "$GH" -eq 1 ] && ! git push -q --force-with-lease="$BRANCH:$WAS" origin "$BRANCH"; then
-          prepare_worktree_path "$WT"
-          escalate "$BRANCH was rebased onto $BASE and origin refused the push, so nothing was validated. Either somebody pushed to the branch just now: set the PR back to 'open'. Or a rule on origin forbids a force push to it: allow that, or rebase the branch by hand."
+        push_rebased() { git push -q --force-with-lease="$BRANCH:$WAS" origin "$BRANCH"; }
+        if [ "$GH" -eq 1 ] && ! push_rebased; then
+          # Once more first, because a lost connection looks the same. The lease still names $WAS, so this one
+          # takes nothing away either; and if the first one did arrive, git finds nothing left to do.
+          log "PUSH_FAILED $BRANCH after the rebase; once more"
+          sleep 5
+          if ! push_rebased; then
+            prepare_worktree_path "$WT"
+            escalate "$BRANCH was rebased onto $BASE and origin refused the push twice, or could not be reached, so nothing was validated. Either somebody pushed to the branch just now: set the PR back to 'open'. Or a rule on origin forbids a force push to it: allow that, or rebase the branch by hand."
+          fi
         fi
         CHECKOUT="$BRANCH"
       else
@@ -816,7 +828,15 @@ case "$WORKFLOW" in
                     || ISSUE_FILE="$ISSUE_REF"
     WT=".worktrees/f$ISSUE_NUM"
     prepare_worktree_path "$WT"
-    git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH"
+    if [ "$GH" -eq 1 ]; then
+      # From origin, as validate-pr does. The local branch is where this checkout last left it, and a fix on
+      # top of that was refused by origin, after the node was paid, when a person had pushed since.
+      git fetch --quiet origin "+$BRANCH:refs/remotes/origin/$BRANCH" || escalate "could not fetch $BRANCH from origin"
+      say_what_the_local_branch_had "origin/$BRANCH"
+      git worktree add -B "$BRANCH" "$WT" "origin/$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH"
+    else
+      git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH"
+    fi
 
     ( cd "$WT" && node fix "$MODEL_CHEAP" "$ROOT/factory/prompts/fix.md" \
         "Read,Glob,Grep,Edit,Write,Bash($FACTORY_VALIDATE_QUICK)" ) \

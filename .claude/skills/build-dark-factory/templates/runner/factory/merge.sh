@@ -188,13 +188,21 @@ VALIDATED="$(cat "$(validated_file "$PR_FILE")" 2>/dev/null || true)"
 
 # --- merge -------------------------------------------------------------------
 if [ "$GH" -eq 1 ]; then
+  # GitHub works out `mergeable` and `mergeStateStatus` only when somebody asks, and says UNKNOWN until it has.
+  # So asking is what helps: a few times here, and then the PR goes back to the validator, counted.
+  for ASKED in 1 2 3 4 5 6; do
+    PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)" \
+      || { echo "MERGE_REFUSED: cannot read PR #$PR_NUM from GitHub"; exit 1; }
+    PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['mergeable'])" "$PR_JSON")"
+    PR_MERGE_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('mergeStateStatus') or 'UNKNOWN')" "$PR_JSON")"
+    PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
+    case "$PR_STATE/$PR_MERGEABLE/$PR_MERGE_STATE" in OPEN/*UNKNOWN*) ;; *) break ;; esac    # of a closed one it never knows
+    if [ "$ASKED" -lt 6 ]; then sleep 5; fi
+  done
+
   # GitHub's own view of the PR, re-read here rather than taken from the labels. A label
   # says what the factory believes; `state` and `mergeable` say what GitHub will actually
   # do, and a PR closed or made conflicting since validation must not be squashed anyway.
-  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)" \
-    || { echo "MERGE_REFUSED: cannot read PR #$PR_NUM from GitHub"; exit 1; }
-  PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
-  PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['mergeable'])" "$PR_JSON")"
   PR_DRAFT="$(python -c "import json,sys;print(json.loads(sys.argv[1])['isDraft'])" "$PR_JSON")"
   PR_BASE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['baseRefName'])" "$PR_JSON")"
 
@@ -208,6 +216,12 @@ if [ "$GH" -eq 1 ]; then
   [ "$PR_STATE" = "OPEN" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM is $PR_STATE"; exit 1; }
   [ "$PR_DRAFT" = "False" ]     || { echo "MERGE_REFUSED: PR #$PR_NUM is a draft"; exit 1; }
   [ "$PR_BASE" = "main" ]       || { echo "MERGE_REFUSED: PR #$PR_NUM targets '$PR_BASE', not main"; exit 1; }
+  case "$PR_MERGEABLE/$PR_MERGE_STATE" in
+    *UNKNOWN*)
+      echo "MERGE_REFUSED: GitHub has not computed a merge state for PR #$PR_NUM yet (mergeable=$PR_MERGEABLE,"
+      echo "  mergeStateStatus=$PR_MERGE_STATE). Not merging on an unknown."
+      requeue ;;
+  esac
   [ "$PR_MERGEABLE" = "MERGEABLE" ] \
     || { echo "MERGE_REFUSED: GitHub reports mergeable=$PR_MERGEABLE"; exit 1; }
 
@@ -221,7 +235,6 @@ if [ "$GH" -eq 1 ]; then
   #
   # Named here instead, with the remedy, because the remedy is a REPO SETTING and no
   # amount of re-running or re-validating will change it.
-  PR_MERGE_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('mergeStateStatus',''))" "$PR_JSON")"
   case "$PR_MERGE_STATE" in
     BLOCKED)
       echo "MERGE_REFUSED: GitHub reports mergeStateStatus=BLOCKED on PR #$PR_NUM."
@@ -235,17 +248,10 @@ if [ "$GH" -eq 1 ]; then
     BEHIND)
       echo "MERGE_REFUSED: PR #$PR_NUM is BEHIND main - protection requires branches to be"
       echo "  up to date before merging. validate-pr rebases before it validates, so this"
-      echo "  means main moved again since the verdict. It will clear on the next lap."
-      exit 1 ;;
+      echo "  means main moved again since the verdict."
+      requeue ;;
     DIRTY)
       echo "MERGE_REFUSED: PR #$PR_NUM is DIRTY - GitHub sees a conflict with main."
-      exit 1 ;;
-    UNKNOWN|"")
-      # GitHub computes this asynchronously; empty or UNKNOWN means "not worked out yet",
-      # which is not the same as "fine". Refuse and let the next tick ask again.
-      echo "MERGE_REFUSED: GitHub has not computed a merge state for PR #$PR_NUM yet"
-      echo "  (mergeStateStatus='$PR_MERGE_STATE'). Not merging on an unknown. The next"
-      echo "  dispatch will ask again."
       exit 1 ;;
   esac
 

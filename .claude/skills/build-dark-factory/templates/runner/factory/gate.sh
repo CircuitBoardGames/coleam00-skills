@@ -306,7 +306,9 @@ case "$DECISION" in
         echo "deliberately a human decision. Until then the PR waits for a human to merge it."
         echo "The hold is \`$HOLD\`, and \`factory/merge.sh\` refuses this PR while it exists."
         echo "At level 3 the next tick moves a held PR to \`needs-human\`: to let the factory merge it"
-        echo "after that, delete the hold and set the PR back to \`passed\` yourself."
+        echo "after that, delete the hold and set the PR back to \`passed\` yourself. If the base branch has"
+        echo "moved by then, the PR is validated again first, and a threshold that is still not set holds it"
+        echo "again: merge it by hand, or set the threshold."
       } | note || true
       echo "GATE_PASS_HELD pr=$PR_FILE  (markers green, verdict approve, auto-merge held: ${HELD_WHY:-unknown})"
       exit 0

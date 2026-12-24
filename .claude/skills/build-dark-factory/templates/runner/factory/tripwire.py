@@ -53,7 +53,7 @@ def artifacts(root: str) -> list[str]:
             path = os.path.relpath(os.path.join(top, name), root).replace("\\", "/")
             path = path + "/" if name.endswith("/") else path
             if name not in KEEPERS and any(
-                    fnmatch.fnmatchcase((path if "/" in pat else name).lower(), pat)
+                    fnmatch.fnmatchcase((path if "/" in pat else name.rstrip("/")).lower(), pat)
                     for pat in FORBIDDEN):
                 found.append(path)
     return found
@@ -66,7 +66,10 @@ def is_on_base(root: str, path: str, base: str) -> bool:
 
     Two questions, and git answers both: is what the branch committed the base's blob, and is the file on
     disk what was committed. A hash of the file on disk is neither: with `core.autocrlf` a checkout has
-    other line endings than the blob, and of a link it is the target that gets hashed."""
+    other line endings than the blob, and of a link it is the target that gets hashed.
+
+    git may call a file changed that nobody touched: one stored with CRLF, once .gitattributes says `eol=lf`.
+    So a regular file that has the blob's very bytes is unchanged too, whatever `status` says."""
     if any("/" in pat and fnmatch.fnmatchcase(path.lower(), pat) for pat in FORBIDDEN):
         return False
     path = path.rstrip("/")
@@ -74,10 +77,15 @@ def is_on_base(root: str, path: str, base: str) -> bool:
         on_base = safegit.run("rev-parse", "--verify", "--quiet", f"{base}:{path}", cwd=root)
         committed = safegit.run("rev-parse", "--verify", "--quiet", f"HEAD:{path}", cwd=root)
         changed = safegit.run("status", "--porcelain", "--", f"./{path}", cwd=root)
+        full = os.path.join(root, path)
+        same = changed.returncode == 0 and changed.stdout == ""
+        if changed.stdout and os.path.isfile(full) and not os.path.islink(full):
+            raw = safegit.run("hash-object", "--no-filters", "--", path, cwd=root)
+            same = raw.returncode == 0 and raw.stdout.strip() == committed.stdout.strip()
     except safegit.Refused:
         return False
-    return (on_base.returncode == committed.returncode == changed.returncode == 0
-            and on_base.stdout.strip() == committed.stdout.strip() != "" and changed.stdout == "")
+    return (same and on_base.returncode == committed.returncode == 0
+            and on_base.stdout.strip() == committed.stdout.strip() != "")
 
 
 def main() -> int:

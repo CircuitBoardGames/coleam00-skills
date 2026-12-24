@@ -47,8 +47,9 @@ log() { echo "[$(date -u +%FT%TZ)] $*"; }
 # Every question about the dial below is `-lt`, which a word like `off` answers with an error, and an
 # error in an `if` is a no: the tick would go on and merge.
 case "$AUTONOMY" in
-  [0-5]) ;;
+  [0-5]) told_over dial ;;
   *) log "REFUSING: FACTORY_AUTONOMY is '$AUTONOMY', not a level from 0 to 5. Nothing dispatches."
+     [ "$DRY_RUN" -eq 1 ] || log "$(tell_once dial "FACTORY_AUTONOMY is '$AUTONOMY', not a level from 0 to 5")"
      exit 1 ;;
 esac
 
@@ -425,7 +426,10 @@ while [ "$SLOTS" -gt 0 ]; do
   validate-pr)
     if [ "$AUTONOMY" -lt 2 ]; then
       log "HOLD validate-pr $TARGET - requires AUTONOMY>=2, currently $AUTONOMY"
-      break
+      # As for a merge below: it waits for a human, and level 1 is there to open PRs meanwhile.
+      EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
+      SLOTS=$FREE
+      continue
     fi
     dispatch validate-pr "$TARGET" || true
     EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET" ;;
