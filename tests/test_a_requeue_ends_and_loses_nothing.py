@@ -248,16 +248,26 @@ def test_a_validation_that_starts_and_does_not_finish_validates_nothing(held):  
     assert "what was validated is not recorded" in out and _state(held) == "state: open", out
 
 
-@pytest.mark.parametrize("verdict, dial, recorded", [("approve", "2", True), ("request_changes", "3", False),
-                                                     ("reject", "3", False)])
-def test_the_gate_records_the_commit_when_it_approves_and_only_then(held, verdict, dial, recorded):  # noqa: F811
-    sha = _git(held.root, "rev-parse", "factory/0003-widget").strip()
-    held.record("validating")
-    held.write("g.log", GREEN + "RUNNER_GATE_EXIT=0\n")
-    held.write("v.json", '{"verdict": "%s", "summary": "s"}' % verdict)
-    rc, out = held.sh("bash", "factory/gate.sh", PR, "g.log", "v.json", sha, FACTORY_AUTONOMY=dial)
-    said = (held.root / RECORD).read_text() if (held.root / RECORD).exists() else None
-    assert rc == 0 and said == (sha + "\n" if recorded else None), out
+def _recorded_after(r, verdict, dial):
+    """The commit the gate judged, and what it wrote down of it."""
+    sha = _git(r.root, "rev-parse", "factory/0003-widget").strip()
+    r.record("validating")
+    r.write("g.log", GREEN + "RUNNER_GATE_EXIT=0\n")
+    r.write("v.json", '{"verdict": "%s", "summary": "s"}' % verdict)
+    rc, out = r.sh("bash", "factory/gate.sh", PR, "g.log", "v.json", sha, FACTORY_AUTONOMY=dial)
+    assert rc == 0, out
+    return sha + "\n", (r.root / RECORD).read_text() if (r.root / RECORD).exists() else None
+
+
+def test_the_gate_records_the_commit_when_it_approves(held):  # noqa: F811
+    sha, said = _recorded_after(held, "approve", "2")
+    assert said == sha
+
+
+@pytest.mark.parametrize("verdict", ["request_changes", "reject"])
+def test_the_gate_records_nothing_when_it_does_not_approve__control(held, verdict):  # noqa: F811
+    """PASSES ON BASE: the old gate recorded nothing at all."""
+    assert _recorded_after(held, verdict, "3")[1] is None
 
 
 def test_a_gate_that_is_not_told_the_commit_passes_nothing(held):  # noqa: F811

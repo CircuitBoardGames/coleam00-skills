@@ -133,7 +133,8 @@ def test_a_branch_cannot_say_which_files_are_binary(branch, name):  # noqa: F811
     assert rc == 1 and f"{name}: protected file" in out, out
 
 
-def test_moving_a_large_binary_file_is_not_adding_one(branch):  # noqa: F811
+def test_moving_a_large_binary_file_is_not_adding_one__control(branch):  # noqa: F811
+    """PASSES ON BASE: it had no cap on binary files."""
     branch.write("app/blob.bin", b"\0" * 2_000_000)
     branch.commit("blob")
     rc, out = branch.guard(lambda: (branch.root / "app/blob.bin").rename(branch.root / "app/moved.bin"))
