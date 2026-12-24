@@ -30,6 +30,50 @@ PR_FILE="${1:?a PR target: gh:pr:<n> or .factory/prs/<id>.md}"
 . "$(dirname "${BASH_SOURCE[0]}")/git.sh"        # ROOT, and `git` through factory/safegit.py
 cd "$ROOT"
 
+# ONE MERGE AT A TIME, and everything below is read with the lock held. Two merges at once shared this
+# checkout's index: one was refused, and its file was on main all the same, in the other one's commit. On
+# GitHub both could pass the base check. And two of the same PR counted one requeue twice.
+#
+# The lock is the kernel's, on an open file that this shell inherits, so it ends with this process however
+# that ends: there is no stale one to reap. The file stays, and means nothing by itself; do not delete it.
+# It is in the git directory, where a node cannot write and no branch can bring one. The pid says that THIS
+# process holds it: a variable that was only inherited does not count. It covers this checkout and no other.
+if [ "${MERGE_LOCKED_BY:-}" != "$$" ]; then
+  MERGE_LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/factory-merge.lock" \
+    || { echo "MERGE_REFUSED: cannot find the git directory of $ROOT"; exit 1; }
+  MERGE_LOCKED_BY=$$ exec python -I -c '
+import fcntl, os, signal, sys, time
+path, wait, *cmd = sys.argv[1:]
+wait = int(wait) if wait.isdecimal() else 600
+try:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    end = time.monotonic() + wait
+    said = False
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            by = os.pread(fd, 40, 0).decode("ascii", "replace").strip() or "unknown"
+            if time.monotonic() >= end:
+                sys.exit(print(f"MERGE_REFUSED: another merge (pid {by}) has held {path} for {wait}s, so nothing "
+                               f"was merged. If that process hangs, end it: the lock goes with it") or 1)
+            if not said:
+                print(f"MERGE_WAITING for another merge (pid {by}), up to {wait}s", flush=True)
+            said = True
+            time.sleep(0.2)
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, b"%d\n" % os.getpid(), 0)
+    os.dup2(fd, 9)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)     # Python ignores it, and an ignored signal stays ignored
+    os.execvp(cmd[0], cmd)
+except OSError as e:
+    sys.exit(print(f"MERGE_REFUSED: cannot lock {path}: {e}") or 1)
+' "$MERGE_LOCK" "${FACTORY_MERGE_WAIT_SECONDS:-600}" bash "$ROOT/factory/merge.sh" "$PR_FILE"
+fi
+# `gh` starts git, and git may start a credential cache that lives on for minutes. It must not keep the lock.
+gh() { command gh "$@" 9>&-; }
+
 case "$PR_FILE" in
   gh:*) GH=1; PR_NUM="${PR_FILE##*:}" ;;
   *)    GH=0; PR_NUM="" ;;
@@ -48,7 +92,15 @@ STATE="$(read_fm state)"
 CLAIMED="$(read_fm claims-issue)"
 
 [ -n "$BRANCH" ] || { echo "MERGE_REFUSED: no branch on $PR_FILE"; exit 1; }
-[ "$STATE" = "passed" ] || { echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1; }
+# Another merge may have had this PR while this one waited, or just before. What it did stands: a PR it
+# merged is not a failed merge, and one it sent back is in the queue and not a case for a human.
+case "$STATE" in
+  passed) ;;
+  merged) echo "MERGE_ALREADY_DONE: $PR_FILE is merged"; exit 0 ;;
+  open|validating|failed)
+    echo "MERGE_REFUSED: state is '$STATE', not 'passed'; it is in the queue and stays there"; exit 75 ;;
+  *) echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1 ;;
+esac
 
 # --- a hold stops the merge, whoever calls this ------------------------------
 # gate.sh refuses the AUTO-merge of a PR and records that PR `passed`. `state.py next` answers
@@ -90,7 +142,7 @@ fi
 
 echo "MERGE_START branch=$BRANCH base=$BASE issue=${ISSUE:-$CLAIMED}"
 
-# Exit 75 is "back in the queue": the callers must not park a PR that the next tick validates again.
+# Exit 75 is "in the queue": the callers must not park a PR that the next tick validates again.
 # 75 and not a small number, because `set -e` passes on whatever a command in here exits with, and
 # `gh` says "not signed in" with 4. state.py counts the requeues and refuses one too many.
 requeue() {
@@ -264,6 +316,16 @@ EOF
     echo "  This is NOT a merge conflict. Commit or stash those files and re-run the merge."
     echo "  On the file backend, issues/*.md and .factory/prs/*.md are tracked state that"
     echo "  the runner edits in place, so they are the usual cause."
+    exit 1
+  fi
+
+  # The commit below takes everything that is staged. That is this branch, and also what a merge left that was
+  # killed before its commit: another PR's files, which may not have been allowed to merge.
+  STAGED="$(git diff --cached --name-only)" || { echo "MERGE_REFUSED: cannot read what is staged"; exit 1; }
+  if [ -n "$STAGED" ]; then
+    echo "MERGE_REFUSED: there are staged changes in this checkout, and the merge would commit them as part of $BRANCH:"
+    printf '%s\n' "$STAGED" | sed -n '1,20s/^/    /p'
+    echo "  A merge that was killed leaves its branch there. Look at them, then commit them or run \`git reset\`."
     exit 1
   fi
 

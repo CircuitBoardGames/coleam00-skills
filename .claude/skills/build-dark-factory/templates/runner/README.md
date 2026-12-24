@@ -229,6 +229,13 @@ validator. It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` 
 it is parked at `needs-human` and you are told.
 Any other result, that one included, starts the count again.
 
+**One merge at a time.** `merge.sh` takes a lock before it reads anything, so with `FACTORY_MAX_PARALLEL`
+above 1, or a run by hand beside a tick, a second merge waits for the first and then looks at what that one
+left. The lock ends with the process that holds it, killed or not: there is no stale one to delete. After
+`FACTORY_MERGE_WAIT_SECONDS` the one that waits is refused and you are told. The lock is of this checkout; a
+second clone that runs a factory on the same GitHub repository does not see it. On the file backend a merge is
+also refused while anything is staged in the checkout, because it would go into the merge's commit.
+
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,
 because a rebase drops what was changed inside them. A refused push ends the validation at `needs-human`, because

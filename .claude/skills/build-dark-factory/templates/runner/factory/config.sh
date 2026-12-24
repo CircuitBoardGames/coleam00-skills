@@ -121,6 +121,10 @@ FACTORY_MAX_FIX_ATTEMPTS="${FACTORY_MAX_FIX_ATTEMPTS:-2}"
 FACTORY_LOCK_STALE_MINUTES="${FACTORY_LOCK_STALE_MINUTES:-180}"
 FACTORY_LOCK_GRACE_MINUTES="${FACTORY_LOCK_GRACE_MINUTES:-5}"
 
+# How long a merge waits for another one in this checkout. A merge takes seconds, so one that waits this
+# long is behind a merge that hangs: it is then refused, and you are told.
+FACTORY_MERGE_WAIT_SECONDS="${FACTORY_MERGE_WAIT_SECONDS:-600}"
+
 # --- the stop button ---------------------------------------------------------
 # Two of them, on purpose, because they fail in different places. The local file works
 # with the network down; the remote label is reachable from a phone. The remote half
@@ -309,6 +313,7 @@ export FACTORY_AGENT \
        FACTORY_MAX_BUDGET_USD \
        FACTORY_MAX_FIX_ATTEMPTS \
        FACTORY_MAX_PARALLEL \
+       FACTORY_MERGE_WAIT_SECONDS \
        FACTORY_MODEL_CHEAP \
        FACTORY_MODEL_PREMIUM \
        FACTORY_NODE_DOMAINS \
