@@ -800,7 +800,30 @@ def test_a_patch_to_the_hooks_only_file_itself_is_refused(tmp_path, patched):
     said = [_patched_dry_run(tmp_path, patch, "--hooks-only", str(root / "link.json"), *more)
             for more in ([], ["--runner", "true"])]
     assert said[0].returncode == 2 and said[1].returncode == 0, said          # --runner ignores --hooks-only
-    assert f"touches {patched}, which these flags read from your own tree for both arms" in said[0].stderr, said
+    assert f"touches {patched}" in said[0].stderr and "read from your own tree for both arms" in said[0].stderr, said
+
+
+@pytest.mark.parametrize("links, patched, extra", [
+    ({".mcp.json": "mid.json", "mid.json": "one.json"}, "mid.json", ["--no-hooks"]),
+    ({".claude/settings.json": "../conf/s.json", "conf": "ca"}, "conf", PLUGIN),
+    ({".mcp.json": "one.json"}, "one.json", ["--no-hooks"]),
+    ({".mcp.json": "{root}/one.json"}, "one.json", ["--no-hooks"]),
+], ids=["middle-file", "middle-directory", "deleted-uncommitted", "absolute"])
+def test_a_patch_to_any_part_of_a_chain_of_links_is_refused(tmp_path, links, patched, extra):
+    """Before the fix only the last file was compared, and in the working tree, not in the arms' HEAD."""
+    root = _committed_repo(tmp_path)
+    (root / "one.json").write_text("{}\n")
+    for link, target in links.items():
+        (root / link).parent.mkdir(exist_ok=True)
+        (root / link).symlink_to(target.format(root=root))
+    patch = tmp_path / "chain.patch"
+    patch.write_text(f"diff --git a/{patched} b/x\nsimilarity index 100%\nrename from {patched}\nrename to x\n")
+    assert _patched_dry_run(tmp_path, patch, "--strip-surface", "memory").returncode == 0       # control
+    (root / next(iter(links))).unlink()                          # the arms still get the link: it is in HEAD
+    out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
+                          str(tmp_path / "task.md"), "--variant-patch", str(patch), *extra, "--dry-run"],
+                         capture_output=True, text=True)
+    assert out.returncode == 2 and f"touches {patched} (what {next(iter(links))} links" in out.stderr, out
 
 
 def _patched_dry_run(tmp_path: Path, patch: Path, *extra: str):
@@ -834,7 +857,7 @@ def test_a_patch_to_the_file_behind_a_link_is_refused_too(tmp_path, link, extra)
                                      str(task), "--variant-patch", str(patch), *flags, "--dry-run"],
                                     capture_output=True, text=True)
     assert said["refused"].returncode == 2, said["refused"].stdout
-    assert f"touches conf/real.json (what {link} links to)" in said["refused"].stderr, said["refused"].stderr
+    assert f"touches conf/real.json (what {link} links to or through)" in said["refused"].stderr, said["refused"].stderr
     assert said["control"].returncode == 0, said["control"].stderr   # the link stays, so the patch is tested
 
 
@@ -871,7 +894,7 @@ SPELLED = r"Règle à lire\x1b[2K\n  ok  fake"
     ("not-utf8", [], r"- .claude/rules/x\udcff.md"),
     ("reads-layer", [], f"{SPELLED}.py references CLAUDE.md"),
     ("reads-mcp", ["--no-hooks"], f"{SPELLED}.py references .mcp.json"),
-    ("link", ["--no-hooks", "--variant-patch"], f"touches {SPELLED} (what .mcp.json links to)"),
+    ("link", ["--no-hooks", "--variant-patch"], f"touches {SPELLED} (what .mcp.json links to or through)"),
     ("patch-error", ["--variant-patch"], r"Règle à lire?[2K\n  ok  fake: No such file"),      # git masks the rest
     ("run-note", ["--variant-patch"], r"Règle à lire?[2K\n  ok  fake: No such file"),
 ], ids=["map", "stripped", "not-utf8", "reads-layer", "reads-mcp", "link", "patch-error", "run-note"])

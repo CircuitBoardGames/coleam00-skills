@@ -458,12 +458,29 @@ def patched_paths(root: Path, patch: Path) -> set[str]:
 
 
 def touched(root: Path, name: str, patched: set[str]) -> str | None:
-    """How to name the patched file when the patch changes what `name` holds: `name` itself or, where it
-    is a link, the file it leads to. None when the patch leaves both alone."""
+    """How to name the patched file when the patch changes what `name` holds: `name` itself or, where links
+    lead on from it, any path on that way. Read in HEAD, which the arms are built from. Else None."""
     if name in patched:
         return name
-    target = os.path.relpath(os.path.realpath(root / name), root).replace(os.sep, "/")
-    return f"{target} (what {name} links to)" if target in patched else None
+    here, todo, links = [], name.split("/"), 0
+    while todo and links < 40:                      # a link can lead to itself
+        part = todo.pop(0)
+        if part in ("", ".", ".."):
+            here = here[:-1] if part == ".." else here
+            continue
+        path = "/".join([*here, part])
+        if path in patched:
+            return f"{path} (what {name} links to or through)"
+        entry = git(["ls-tree", "-z", "HEAD", "--", path], root)
+        if not entry.startswith("120000 "):
+            here.append(part)
+            continue
+        links += 1
+        target = git(["cat-file", "blob", entry.split()[2]], root)
+        if target.startswith("/"):
+            here, target = [], os.path.relpath(target, root)
+        todo = target.replace(os.sep, "/").split("/") + todo
+    return None
 
 
 def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
