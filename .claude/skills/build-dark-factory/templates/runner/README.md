@@ -211,8 +211,11 @@ test for the absence of the word "error".
 
 **Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines. Source
 code with a NUL byte in it is refused: git calls it binary, so nobody would count its lines and the
-judge would not see them. A file is source code by its extension, or when it starts with `#!`. Add the
-extensions of your language to `SOURCE` in `guard.py` if they are missing. A repository that keeps UTF-16
+judge would not see them. A file is source code by its extension, or when it starts with `#!` or did on the
+base branch. A `.txt` file is data and may have a NUL byte, unless a tool acts on it by name (`CMakeLists.txt`,
+and any with `requirements` or `constraints` in its path) or it was text on the base branch: only a new one, or
+one that had a NUL byte already, passes. Add the extensions of your language to `SOURCE` in `guard.py` if they
+are missing. A repository that keeps UTF-16
 sources has to convert them, or change them by hand, and so for video files named `.ts`: git shows the judge
 neither. Making such a file executable, or moving it, is not a change to it.
 

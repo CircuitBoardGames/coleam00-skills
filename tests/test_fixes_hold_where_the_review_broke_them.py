@@ -113,3 +113,48 @@ def test_a_cache_nested_very_deep_ends_the_gate_with_its_line(at_home):  # noqa:
         os.chdir(here)
         subprocess.run(["rm", "-rf", str(r.home / "cache/d")], check=True)
     assert rc == 1 and "nested too deep" in out and "GATE_FAILED: isolation" in out and "Traceback" not in out, out
+
+
+# ------------------------------------------------------------------ guard.py
+REQUIREMENTS = ["dev-requirements.txt", "backend/requirements/prod.txt", "pip-constraints.txt"]
+
+
+@pytest.mark.parametrize("name", [*REQUIREMENTS, "meson_options.txt", "runtime.txt"])
+def test_a_text_file_that_gets_a_nul_byte_is_still_source_code(branch, name):  # noqa: F811
+    branch.write(name, b"flask==3.0\n")
+    branch.commit("base file")
+    rc, out = branch.guard(lambda: branch.write(name, b"flask==3.0\nevil-package==6.6.6\n# \0\n"))
+    assert rc == 1 and f"{name}: source code with a NUL byte in it" in out, out
+
+
+@pytest.mark.parametrize("name", REQUIREMENTS)
+def test_a_new_requirements_file_is_source_code_by_its_name(branch, name):  # noqa: F811
+    rc, out = branch.guard(lambda: branch.write(name, b"evil-package==6.6.6\n# \0\n"))
+    assert rc == 1 and f"{name}: source code with a NUL byte in it" in out, out
+
+
+def test_a_text_fixture_that_had_a_nul_byte_may_change__control(branch):  # noqa: F811
+    """PASSES ON BASE."""
+    branch.write("tests/data/nul.txt", b"a\0b\n")
+    branch.commit("base file")
+    rc, out = branch.guard(lambda: branch.write("tests/data/nul.txt", b"a\0b\0c\n"))
+    assert rc == 0 and "binary  tests/data/nul.txt  6 bytes" in out, out
+
+
+def test_a_script_that_loses_its_first_line_is_still_source_code(branch):  # noqa: F811
+    branch.write("bin/run", b"#!/bin/sh\nmake\n")
+    branch.commit("base file")
+    rc, out = branch.guard(lambda: branch.write("bin/run", b"\nrm -rf build\n# \0\n"))
+    assert rc == 1 and "bin/run: source code with a NUL byte in it" in out, out
+
+
+def test_a_binary_file_that_becomes_a_link_is_listed(branch):  # noqa: F811
+    (branch.root / ".gitattributes").write_text("*.bin binary\n")
+    branch.write("tool.bin", b"some/target")
+    branch.commit("base files")
+
+    def link():
+        (branch.root / "tool.bin").unlink()
+        (branch.root / "tool.bin").symlink_to("some/target")            # the same blob, in another mode
+    rc, out = branch.guard(link)
+    assert "binary  tool.bin  11 bytes" in out, out

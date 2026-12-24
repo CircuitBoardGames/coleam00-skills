@@ -95,8 +95,9 @@ SOURCE = [
     "*.sh", "*.bash", "*.zsh", "*.fish", "*.ps1", "*.psm1", "*.bat", "*.cmd", "*.sql", "*.graphql", "*.proto",
     "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg", "*.conf", "*.xml", "*.tf", "*.cmake", "*.mk",
     "makefile", "dockerfile", "*.md",
-    # Of the .txt files those that a tool acts on. The others are data, such as a fixture with a NUL byte in it.
-    "cmakelists.txt", "requirements*.txt", "constraints*.txt",
+    # Of the .txt files those that a tool acts on, also with a word before the name or in a directory of that name.
+    # The others are data, such as a fixture with a NUL byte in it, unless they were text on the base branch.
+    "cmakelists.txt", "*requirements*.txt", "*constraints*.txt",
 ]
 
 # Crude, and it works. Unsupervised agents ship 3,000-line PRs nobody can review, and
@@ -208,8 +209,10 @@ def main() -> int:
             continue
         blob, size = entries[path][3], "0"
         is_source = matches(path.lower(), SOURCE)
-        if entries[old][2] == blob and (old == path or matches(old.lower(), SOURCE) or not is_source):
-            continue                              # moved, or another mode: not changed, and not into source code
+        old_mode, was = entries[old][0].lstrip(":"), entries[old][2]
+        if (was == blob and old_mode.startswith("100") and entries[path][1].startswith("100")
+                and (old == path or matches(old.lower(), SOURCE) or not is_source)):
+            continue                              # moved, or made executable: not changed, and not into source code
         if blob.strip("0"):                       # all zeros: deleted
             rc, size = git("cat-file", "-s", blob)
             if rc != 0:
@@ -217,15 +220,18 @@ def main() -> int:
                 return 2
             # A script needs no extension. One over the cap is refused below, whatever is in it.
             if not is_source and not (BINARY_CAP_KB and int(size) > BINARY_CAP_KB * 1024):
-                rc, text = git("cat-file", "blob", blob)
-                if rc != 0:
-                    print(f"GUARD_ERROR: cannot read {shown(path)}. Failing closed.")
-                    return 2
-                is_source = text.startswith("#!")
+                # What it was counts as well: a script that lost its first line, or a .txt that was text.
+                for side in (blob, was) if was.strip("0") and old_mode != "160000" else (blob,):
+                    rc, text = git("cat-file", "blob", side)
+                    if rc != 0:
+                        print(f"GUARD_ERROR: cannot read {shown(path)}. Failing closed.")
+                        return 2
+                    is_source = (is_source or text.startswith("#!")
+                                 or side == was and path.lower().endswith(".txt") and "\0" not in text)
         if is_source and blob.strip("0"):
             # The old content too: git shows nothing of a change that takes the NUL out. Without one
             # it is the base branch's .gitattributes that says binary, and a human wrote that.
-            for side in {entries[old][2], blob}:
+            for side in {was, blob}:
                 rc, text = git("cat-file", "blob", side) if side.strip("0") else (0, "")
                 if rc != 0:
                     print(f"GUARD_ERROR: cannot read {shown(path)}. Failing closed.")
