@@ -230,9 +230,27 @@ def test_a_branch_that_stops_ignoring_a_secret_goes_to_a_human(repo):  # noqa: F
     assert not repo.node_log.exists() and not list((repo.root / ".worktrees").glob("*")), out
 
 
-def test_a_branch_that_ignores_one_more_file_is_validated__control(repo):  # noqa: F811
+@pytest.mark.parametrize("lines", ["*\n", "*\n!.gitignore\n", "/*\n"], ids=["star", "all-but-itself", "at-the-top"])
+def test_a_branch_that_ignores_every_new_file_goes_to_a_human(repo, lines):  # noqa: F811
+    """Merged, every later lap that only added files ended with `no file changes at all`."""
+    pr = _ignores(repo, lambda text: text + lines)
+    rc, out = repo.flow("validate-pr", pr)
+    assert rc == 3 and _state(repo, pr) == "state: needs-human" and "git ignores every new file" in out, out
+    assert not repo.node_log.exists() and not list((repo.root / ".worktrees").glob("*")), out
+
+
+@pytest.mark.parametrize("lines", ["dist/\n", "*.py\n", "*\n!*/\n!*.py\n"], ids=["one-more", "a-kind", "all-but-a-kind"])
+def test_a_branch_that_ignores_some_more_files_is_validated__control(repo, lines):  # noqa: F811
     """PASSES ON BASE: a .gitignore is an ordinary file as long as the secrets stay in it."""
-    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "dist/\n"))
+    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + lines))
+    assert rc == 0 and "CHANGES_REQUESTED" in out, out
+
+
+def test_a_gitignore_that_names_each_file_of_the_project_may_change__control(repo):  # noqa: F811
+    """PASSES ON BASE: main ignores every other new file already, and that is no doing of this branch."""
+    _put(repo, ".gitignore", "*\n!app.py\n")
+    repo.commit("ignore", "-f")
+    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "!widget.py\n"))
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
 
 

@@ -366,6 +366,14 @@ refuse_unfiltered_files() {    # refuse_unfiltered_files <worktree>
   escalate "$why"
 }
 
+# Would git ignore a new file beside each one it tracks here? No lap could add one then, as with a `*`.
+ignores_all_that_is_new() {    # ignores_all_that_is_new <checkout>
+  local new ignored
+  new="$(git -C "$1" ls-files | sed 's|[^/]*$|new-&|')"
+  ignored="$(printf '%s\n' "$new" | git -C "$1" check-ignore --stdin)" || return 1
+  [ "$(printf '%s\n' "$new" | wc -l)" -eq "$(printf '%s\n' "$ignored" | wc -l)" ]
+}
+
 # Before `worktree add -B` moves the local branch to the commit that is on origin.
 say_what_the_local_branch_had() {      # say_what_the_local_branch_had <commit>
   local old; old="$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
@@ -780,6 +788,10 @@ case "$WORKFLOW" in
           || { prepare_worktree_path "$WT"
                escalate "with this branch $f is no longer git-ignored. Merged, it would stop every later lap at the pre-flight. Put its line back in .gitignore and take the file or link of that name out of the branch; or, if the line is only in your own checkout, commit it on $BASE"; }
       done
+      if ignores_all_that_is_new "$WT" && ! ignores_all_that_is_new "$ROOT"; then
+        prepare_worktree_path "$WT"
+        escalate "with this branch git ignores every new file. Merged, no later lap could add one. Take the line that does it, such as '*', out of .gitignore"
+      fi
     fi
 
     # Governance from the BASE branch, before the branch under review is read. On GitHub

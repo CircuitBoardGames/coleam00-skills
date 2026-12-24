@@ -225,7 +225,8 @@ not noticed, so read what a PR adds there. If your project has a `builds/` of it
 give `BUILDS` in `deploy.sh` another name.
 
 A branch with which a file of `FACTORY_SECRET_FILES` is no longer git-ignored goes to `needs-human` as well: merged, it would
-stop every lap at the pre-flight.
+stop every lap at the pre-flight. So does one with whose `.gitignore` git would ignore a new file wherever there is one now, as
+with a `*`: no later lap could add a file. One that ignores only some of them, such as `*.py`, is the judge's to notice.
 
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
