@@ -135,26 +135,53 @@ def run_settings(no_hooks: bool = False, hooks_only: str | None = None,
     return settings
 
 
-def snapshot_cache_hooks(root: Path, match: str, outdir: Path) -> list[Path]:
-    """Run each project SessionStart hook whose command contains `match` ONCE, and keep its output.
+# All that a cache hook sees of the operator's environment. The command is the TARGET repo's text, so
+# this is a list of what it gets: a list of what to drop misses the next credential's name.
+# The second line is what `shell=True` needs on Windows.
+CACHE_HOOK_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TERM", "TMPDIR",
+                  "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "TEMP", "TMP"}
 
-    The control arm replays these snapshots with `cat`, so every control run sees the same
-    injected text even if the live source (a wiki page, say) changes mid-experiment. Finding no
-    hook is an error, not an empty strip: stripping nothing would report the caches as redundant."""
+
+def cache_hook_env(root: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if k in CACHE_HOOK_ENV or k.startswith("LC_")}
+    return {**env, "CLAUDE_PROJECT_DIR": str(root)}
+
+
+def shown(command: str) -> str:
+    """A command as a person can check it: an escape sequence in it could hide the rest of the line."""
+    return command if command.isprintable() else repr(command)
+
+
+def cache_hook_commands(root: Path, match: str) -> list[str]:
+    """The project SessionStart hook commands that contain `match`. Reads them, runs nothing.
+
+    Finding no hook is an error, not an empty strip: stripping nothing would report the caches as
+    redundant."""
     settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
     commands = [h["command"] for g in settings.get("hooks", {}).get("SessionStart", [])
                 for h in g.get("hooks", []) if match in h.get("command", "")]
     if not commands:
         raise RuntimeError(f"no project SessionStart hook command contains {match!r}; nothing to strip")
+    return commands
+
+
+def snapshot_cache_hooks(root: Path, match: str, outdir: Path) -> list[Path]:
+    """Run each project SessionStart hook whose command contains `match` ONCE, and keep its output.
+
+    This runs the target repo's own shell commands as the operator, so main() calls it only with
+    --run-cache-hooks. The control arm replays these snapshots with `cat`, so every control run sees
+    the same injected text even if the live source (a wiki page, say) changes mid-experiment."""
+    commands = cache_hook_commands(root, match)
     outdir.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(root)}
+    env = cache_hook_env(root)
     event = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
     snaps = []
     for n, command in enumerate(commands, 1):
         out = subprocess.run(command, shell=True, cwd=str(root), env=env, input=event,
                              capture_output=True, text=True, timeout=120)
         if out.returncode or not out.stdout.strip():
-            raise RuntimeError(f"cache hook {n} gave no output (exit {out.returncode}): {command}")
+            raise RuntimeError(f"cache hook {n} gave no output (exit {out.returncode}; it was given "
+                               f"only {', '.join(sorted(env))}): {shown(command)}")
         f = outdir / f"cache-hook-{n}.txt"
         f.write_text(out.stdout, encoding="utf-8")
         # The command beside its output, so --strip-cache can choose one page by its command.
@@ -513,6 +540,10 @@ def main() -> int:
     ap.add_argument("--cache-hook-match", default="cache-inject", metavar="TEXT",
                     help="with --strip-surface caches: the project SessionStart hooks whose command "
                          "contains TEXT are the caches (default: cache-inject)")
+    ap.add_argument("--run-cache-hooks", action="store_true",
+                    help="with --strip-surface caches: allow the matching hook commands, which are the "
+                         "target repo's own shell commands, to run once as you. Without it they are "
+                         "listed and nothing runs")
     ap.add_argument("--strip-cache", action="append", default=[], metavar="TEXT",
                     help="with --strip-surface caches: the stripped arm loses only the cache hooks whose "
                          "command contains TEXT (repeatable) and still replays the rest; without it, "
@@ -563,6 +594,8 @@ def main() -> int:
         return 2
 
     targets = [] if (patch or strip_surfaces) else layer_targets(root, args.scope)
+    cache_commands = (cache_hook_commands(root, args.cache_hook_match)
+                      if "caches" in strip_surfaces else [])
     if patch:
         check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)
@@ -591,6 +624,8 @@ def main() -> int:
                   "snapshotted once; every other project hook and plugin is off in both arms")
     else:
         print(f"scope   {args.scope} ({len(targets)} files stripped in the stripped arm)")
+    for command in cache_commands:
+        print(f"          $ {shown(command)}")
     for t in targets[:12]:
         print(f"          - {t['path']}")
     if len(targets) > 12:
@@ -626,6 +661,15 @@ def main() -> int:
     if args.dry_run:
         print("\n--dry-run: nothing executed.")
         return 0
+    if cache_commands and not args.run_cache_hooks:
+        print("\nNothing was run. --strip-surface caches has to run these commands from "
+              f"{root / '.claude' / 'settings.json'} in a shell, as you:", file=sys.stderr)
+        for command in cache_commands:
+            print(f"    {shown(command)}", file=sys.stderr)
+        print("They get a short list of environment variables, but can read and change every file you "
+              "can. Read them, and the scripts they call; if you trust them, pass --run-cache-hooks.",
+              file=sys.stderr)
+        return 2
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = Path(args.out) if args.out else root / ".ablation" / stamp

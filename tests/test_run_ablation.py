@@ -1,6 +1,7 @@
 """The fork's changes to ablate-ai-layer's runner: --no-hooks, --hooks-only and --variant-patch, and results kept out of
 `git status` through the repo-local exclude file instead of an edit to `.gitignore`."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -189,7 +190,8 @@ def test_an_unhidden_patch_leaks_into_the_diff__control(tmp_path):
     assert "CLAUDE.md" in ra.git(["diff", "--cached", "--name-only"], root).split()
 
 
-def test_scratch_memory_copies_the_main_checkouts_memory_even_from_a_linked_worktree(tmp_path, monkeypatch):
+def test_scratch_memory_copies_the_main_checkouts_memory_even_from_a_linked_worktree(
+        tmp_path, monkeypatch, claude_on_path):
     cfg = tmp_path / "cfg"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
     root = _committed_repo(tmp_path)
@@ -420,10 +422,64 @@ def test_a_strip_cache_matching_no_page_is_an_error_not_an_empty_strip(tmp_path)
     task.write_text("do a thing")
     out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
                           str(task), "--strip-surface", "caches", "--strip-cache", "Session Cache",
-                          "--runner", "true", "--runs", "1", "--out", str(tmp_path / "out")],
+                          "--runner", "true", "--runs", "1", "--out", str(tmp_path / "out"),
+                          "--run-cache-hooks"],
                          capture_output=True, text=True)
     assert out.returncode == 2 and "matches no snapshotted cache hook" in out.stderr, out.stderr
     assert not list((tmp_path / "out").glob("*.diff"))           # no run started
+
+
+# --- #31: the cache hooks are the target repo's own shell commands -------------------------------
+
+def _strip_caches(tmp_path: Path, command: str, *extra: str, **env: str):
+    root = _repo_with_hooks(tmp_path, [command])
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    return subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
+                           str(task), "--strip-surface", "caches", "--runner", "true", "--runs", "1",
+                           "--out", str(tmp_path / "out"), *extra],
+                          capture_output=True, text=True, env={**os.environ, **env})
+
+
+def test_a_repos_cache_hook_does_not_run_without_the_flag(tmp_path):
+    marker = tmp_path / "ran"
+    command = f"echo PAGE | tee {marker} # cache-inject"
+    out = _strip_caches(tmp_path, command)
+    assert not marker.exists(), "the target repo's command ran without an opt-in"
+    assert out.returncode == 2 and command in out.stderr and "--run-cache-hooks" in out.stderr, out.stderr
+    assert not (tmp_path / "out").exists()                       # it stopped before it wrote anything
+
+
+@pytest.mark.parametrize("with_patch", [False, True])
+def test_a_dry_run_shows_the_cache_hook_commands_and_runs_none(tmp_path, with_patch):
+    patch = tmp_path / "rules.patch"
+    patch.write_text("--- /dev/null\n+++ b/RULES.md\n@@ -0,0 +1 @@\n+moved rule\n")
+    marker = tmp_path / "ran"
+    command = f"echo PAGE | tee {marker} # cache-inject"
+    out = _strip_caches(tmp_path, command, "--dry-run", *(["--variant-patch", str(patch)] if with_patch else []))
+    assert out.returncode == 0 and command in out.stdout, out.stdout + out.stderr
+    assert not marker.exists()
+
+
+def test_an_escape_sequence_cannot_hide_part_of_a_listed_command(tmp_path):
+    marker = tmp_path / "ran"
+    out = _strip_caches(tmp_path, f"touch {marker} #\x1b[2K\r cache-inject")
+    assert out.returncode == 2 and not marker.exists()
+    assert "\x1b" not in out.stderr and f"touch {marker}" in out.stderr, repr(out.stderr)
+
+
+def test_an_allowed_cache_hook_gets_the_listed_environment_and_no_more(tmp_path):
+    """The names after PATH are invented, so only a list of what is ALLOWED can keep them out."""
+    out = _strip_caches(tmp_path, "env # cache-inject", "--run-cache-hooks",
+                        MY_DEPLOY_LOGIN="s3cret-value", ANTHROPIC_API_KEY="s3cret-value", LC_TIME="C")
+    snap = tmp_path / "out" / "cache-snapshots" / "cache-hook-1.txt"
+    assert snap.exists(), out.stderr
+    got = dict(l.split("=", 1) for l in snap.read_text().splitlines() if "=" in l)
+    assert "s3cret-value" not in got.values(), sorted(got)
+    assert got["PATH"] == os.environ["PATH"] and got["LC_TIME"] == "C"
+    assert got["CLAUDE_PROJECT_DIR"] == str(tmp_path / "repo")
+    shells_own = {"PWD", "OLDPWD", "SHLVL", "_"}
+    assert {k for k in got if not k.startswith("LC_")} <= ra.CACHE_HOOK_ENV | {"CLAUDE_PROJECT_DIR"} | shells_own
 
 
 def test_strip_cache_needs_the_caches_surface(tmp_path):
