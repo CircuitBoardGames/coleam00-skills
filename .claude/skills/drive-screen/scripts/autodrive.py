@@ -50,6 +50,7 @@ Exit codes
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import re
 import subprocess
@@ -73,12 +74,13 @@ for _s in (sys.stdout, sys.stderr):
 # well known, and cheap to stop on. Anything matching hands control back with the
 # command printed, and you approve it yourself or you do not.
 REFUSE = [
-    (r"\brm\s+(-\w*\s+)*-\w*[rf]", "recursive or forced delete"),
+    (r"\brm\s+(-[\w-]*\s+)*(-\w*[rf]|--(recursive|force|no-preserve-root)\b)",
+     "recursive or forced delete"),
     (r"\brmdir\s+/s", "recursive delete"),
     (r"\bgit\s+push\b.*(--force|-f)\b", "force push"),
     (r"\bgit\s+reset\s+--hard\b", "discards working tree"),
     (r"\bgit\s+clean\b.*-\w*[fdx]", "deletes untracked files"),
-    (r"\bsudo\b", "privilege escalation"),
+    (r"\b(sudo|doas|pkexec)\b", "privilege escalation"),
     (r"\b(curl|wget|iwr|Invoke-WebRequest)\b[^|]*\|\s*(sudo\s+)?(ba|z|)sh",
      "pipes the network into a shell"),
     (r"\bdd\s+if=", "raw disk write"),
@@ -107,6 +109,25 @@ def refuses(tool: str, detail: str) -> str | None:
     return None
 
 
+def default_shot_dir() -> str:
+    """Where prompts are captured when no --shot-dir is given.
+
+    A prompt shows the command being asked about, and that can hold a token. So the
+    captures stay out of any repo, only this user can open the folder, and those
+    older than a week are removed.
+    """
+    d = os.path.join(os.path.expanduser("~"), ".screenctl", "prompts")
+    os.makedirs(d, exist_ok=True)
+    os.chmod(d, 0o700)
+    for old in glob.glob(os.path.join(glob.escape(d), "*-prompt-*.png")):
+        try:
+            if os.path.getmtime(old) < time.time() - 7 * 86400:
+                os.remove(old)
+        except OSError:
+            pass
+    return d
+
+
 def _target(a) -> list:
     return ["--id", a.id] if a.id else ["--title", a.title]
 
@@ -131,7 +152,8 @@ def main() -> int:
     ap.add_argument("--idle", type=int, default=45)
     ap.add_argument("--poll", type=float, default=3.0)
     ap.add_argument("--shot-dir", default=None,
-                    help="screenshot before every approval, into this directory")
+                    help="screenshot before every approval, into this directory "
+                         "(default for the prompt it stops on: ~/.screenctl/prompts)")
     # The transcript cannot say what a prompt is asking, so this approves
     # commands nobody has read. Off by default for that reason.
     ap.add_argument("--approve-blind", action="store_true",
@@ -207,9 +229,13 @@ def main() -> int:
 
         shot = None
         if a.shot_dir or not a.approve_blind:
-            d = a.shot_dir or os.path.join(HERE, "_prompts")
-            os.makedirs(d, exist_ok=True)
-            shot = os.path.join(d, f"prompt-{approvals + 1:02d}.png")
+            name = f"prompt-{approvals + 1:02d}.png"
+            if a.shot_dir:
+                os.makedirs(a.shot_dir, mode=0o700, exist_ok=True)
+                shot = os.path.join(a.shot_dir, name)
+            else:
+                # The folder is shared, so the session's id keeps two runs apart.
+                shot = os.path.join(default_shot_dir(), f"{path.stem}-{name}")
             # The capture can fail - most often FOCUS_FAILED, which is exactly
             # the situation where a human is about to be told "read this image".
             # Naming a path that was never written is bad; naming one left over

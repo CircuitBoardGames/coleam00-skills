@@ -19,6 +19,10 @@ append-only line per event is cheap, concurrent-safe enough, and greppable:
     grep '"tool_name":"Bash"' logs/agent-actions.jsonl | tail -20
     python -c "import json,sys;[print(json.loads(l)['summary']) for l in open('logs/agent-actions.jsonl')]"
 
+Commands carry credentials: a token in a push URL, a bearer header, `KEY=... cmd`.
+The recognisable ones are masked before a line is written, and the log is kept out
+of git. Masking matches known shapes only, so treat the log as sensitive anyway.
+
 Fails OPEN: any error exits 0, so logging can never break your session.
 
 MAKE IT YOURS: the common upgrades are auto-formatting a file the moment it is
@@ -29,6 +33,7 @@ everything.
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -47,6 +52,38 @@ FULL_PAYLOAD = False
 
 # Long tool inputs are truncated to keep the log readable.
 MAX_FIELD = 300
+
+# Each pattern keeps what group 1 matched and masks the rest. A value that starts
+# with `$` is a variable's name, not its content, and stays readable. The repeats are
+# bounded so that a long command cannot stall the hook past its timeout.
+_VALUE = r"(?:\"(?!\$)[^\"]*\"|'(?!\$)[^']*'|(?![\"'$])[^\s\"'&;|]+)"
+SECRET_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    # https://user:token@host, https://token@host, postgres://user:pass@host
+    r"(https?://)[^\s/@\"']{1,500}(?=@)",
+    r"(\w://[^\s/:@\"']{0,100}:)[^\s/@\"']{1,500}(?=@)",
+    r"(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token|digest)\s+)?)"
+    r"(?!\$|(?:bearer|basic|token|digest)\s)[^\s\"']+",
+    r"(\bbearer\s+)(?!\$)[^\s\"']{8,}",
+    # GH_TOKEN=x, X-Api-Key: x, --password=x, "client_secret": "x"
+    r"((?:secret|token(?!s|iz)|passw(?:or)?d|credential|api[_-]?key|access[_-]?key|[_-]key(?![a-z]))"
+    r"[\w-]{0,40}[\"']?\s{0,9}[:=](?![:=])\s*)" + _VALUE,
+    r"((?<![\w-])--[\w-]{0,40}(?:secret|token|passw(?:or)?d|api-?key)\s+)(?!-)" + _VALUE,
+    r"(\bcurl\b[^\n|;&]{0,300}?\s(?:-u|--user)\s{0,9}[\"']?[^\s:\"'$]{1,100}:)(?!\$)[^\s\"']+",
+    # Tokens that say what they are.
+    r"()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abeprs]-|sk-|AKIA)[\w-]{16,}",
+))
+
+
+def _redact(value: object) -> object:
+    """The value with every recognisable credential masked, at any depth."""
+    if isinstance(value, dict):
+        return {key: _redact(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, str):
+        for pattern in SECRET_PATTERNS:
+            value = pattern.sub(r"\1[redacted]", value)
+    return value
 
 
 def _clip(value: object) -> object:
@@ -76,7 +113,8 @@ def summarize(data: dict) -> dict:
         # command that ran from one that blew up.
         "event": data.get("hook_event_name", "PostToolUse"),
         "tool_name": tool_name,
-        "summary": _clip(target),
+        # Masked before it is cut: half a token no longer looks like one.
+        "summary": _clip(_redact(str(target))),
         "cwd": data.get("cwd", ""),
     }
 
@@ -143,14 +181,30 @@ def append_line(log_path: Path, line: str) -> None:
                     pass
 
 
+def _keep_out_of_git(log_path: Path) -> None:
+    """Ignore the log from a .gitignore beside it, so `git add -A` cannot commit it.
+
+    Only our own files are listed, because the folder may hold other logs. A
+    .gitignore that is already there belongs to the project and is left alone.
+    """
+    names = [".gitignore", log_path.name, log_path.name + ".lock"]
+    try:
+        with (log_path.parent / ".gitignore").open("x", encoding="utf-8") as handle:
+            handle.write("".join(f"/{name}\n" for name in names))
+    except OSError:
+        pass
+
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
 
         log_path = Path(data.get("cwd") or ".") / LOG_PATH
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_PATH.parent != Path("."):  # never the project's own root .gitignore
+            _keep_out_of_git(log_path)
 
-        entry = data if FULL_PAYLOAD else summarize(data)
+        entry = _redact(data) if FULL_PAYLOAD else summarize(data)
 
         # One line per tool call, appended under a lock. See append_line: plain
         # append mode alone loses entries when tool calls run in parallel.

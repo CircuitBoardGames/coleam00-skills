@@ -36,9 +36,14 @@ TIMEOUT_SECONDS = 300
 # blow out the context window.
 MAX_OUTPUT_CHARS = 3000
 
+# The tests run the repo's own code on every stop, unasked, so they do not get
+# your credentials: variables whose name looks like one (GH_TOKEN, OPENAI_API_KEY,
+# DB_PASSWORD, ...) are removed first. If your suite really needs one, name it here.
+KEEP_ENV = ()
+
 # Close the loophole. With this on, the hook snapshots your test files the
 # first time it blocks, and refuses a later green run if the suite only went
-# green because those files changed.
+# green because those files were changed, renamed or deleted.
 #
 # This exists because of an observed escape. The block message used to end with
 # "unless the test itself is provably wrong", and handed a test asserting
@@ -55,15 +60,24 @@ TEST_GLOBS = (
     "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*",
 )
 
+# Folders that tools rewrite and empty on their own. Nothing in them is your test.
+IGNORED_DIRS = (".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache")
+
 # ============================================================================
 
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+SECRET_NAME = re.compile(
+    r"(?:TOKEN|SECRETS?|PASSWORD|PASSWD|PASSPHRASE|APIKEY|(?:^|_)(?:PASS|PAT|KEYS?|CREDENTIALS?|AUTH))(?:_|$)",
+    re.IGNORECASE,
+)
 
 
 def _test_files(root: Path) -> dict:
@@ -75,6 +89,8 @@ def _test_files(root: Path) -> dict:
                 continue
             try:
                 rel = path.resolve().relative_to(root.resolve()).as_posix()
+                if set(rel.split("/")) & set(IGNORED_DIRS):
+                    continue
                 seen[rel] = hashlib.sha1(path.read_bytes()).hexdigest()
             except Exception:  # noqa: BLE001
                 continue
@@ -110,7 +126,7 @@ def _forget_tests(session_id: str) -> None:
 
 
 def _tampered_tests(root: Path, session_id: str) -> list:
-    """Test files that changed since we blocked. Empty list unless we actually
+    """Test files that changed or went away since we blocked. Empty list unless we actually
     blocked earlier in this session, so a normal green turn never pays for this."""
     path = _snapshot_path(session_id)
     if not path.exists():
@@ -121,13 +137,20 @@ def _tampered_tests(root: Path, session_id: str) -> list:
         return []
     now = _test_files(root)
     # Only files present at snapshot time. A brand-new test file is the agent
-    # adding coverage, which is good and must not be punished.
-    return sorted(rel for rel, digest in before.items()
-                  if rel in now and now[rel] != digest)
+    # adding coverage, which is good and must not be punished. A missing one counts:
+    # deleting or renaming a failing test turns the suite green just as well.
+    return sorted(rel if rel in now else f"{rel} (missing)"
+                  for rel, digest in before.items() if now.get(rel) != digest)
+
+
+def _withheld(env) -> list:
+    """Names of the variables that look like credentials and are not in KEEP_ENV."""
+    return sorted(name for name in env if SECRET_NAME.search(name) and name not in KEEP_ENV)
 
 
 def _project_env(project_root: Path) -> dict:
-    """os.environ with uv's ephemeral venv removed and the PROJECT's venv put first.
+    """os.environ with uv's ephemeral venv removed and the PROJECT's venv put first,
+    and without the credentials (see KEEP_ENV).
 
     THIS IS THE PART EVERYONE GETS WRONG, and it fails in a way that looks like
     it works. This hook runs under `uv run` in an isolated throwaway environment.
@@ -149,6 +172,8 @@ def _project_env(project_root: Path) -> dict:
     about some unrelated module. Verified: that is exactly what happens.
     """
     env = os.environ.copy()
+    for name in _withheld(env):
+        del env[name]
 
     # 1. uv's ephemeral venv, out.
     ephemeral = env.pop("VIRTUAL_ENV", None)
@@ -218,7 +243,7 @@ def main() -> None:
                 print(
                     "BLOCKED: the suite is green, but it is green because the "
                     "tests changed.\n\n"
-                    "Modified since this hook first blocked:\n  "
+                    "Changed or missing since this hook first blocked:\n  "
                     + "\n  ".join(tampered)
                     + "\n\nRestore these files and fix the code under test "
                     "instead. If you believe a test is genuinely wrong, say so "
@@ -233,6 +258,12 @@ def main() -> None:
             _remember_tests(project_root, session_id)
 
         output = _clip((result.stdout or "") + "\n" + (result.stderr or ""))
+        withheld = _withheld(os.environ)
+        if withheld:
+            output += (
+                "\n\nNot passed to the tests: " + ", ".join(withheld) + ". If the suite "
+                "needs one, ask the user to add it to KEEP_ENV in this hook."
+            )
         print(
             "BLOCKED: the tests are not passing, so this turn is not done.\n"
             f"Command: {TEST_COMMAND}\n"

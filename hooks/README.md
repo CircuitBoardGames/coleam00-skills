@@ -34,12 +34,12 @@ Rules got ignored. Guards did not.
 
 | File | Event | What it does | Blocks? |
 |---|---|---|---|
-| `pre_tool_use_secrets.py` | **PreToolUse** | Refuses any route to a credential (env file, ssh keys, `.pem`, `.aws`, `.netrc`, or dumping the process environment) and refuses `rm -rf`. Committed `.env.example` is allowed. | **Yes** |
+| `pre_tool_use_secrets.py` | **PreToolUse** | Refuses any route to a credential (env file, ssh keys, `.pem`, `.aws`, `.netrc`, `.git-credentials`, the `gh`, `gcloud`, Docker, Kubernetes and PyPI logins, a home `.npmrc`, or dumping the process environment) and refuses `rm -rf`, with the flags together, apart, long or quoted. Committed `.env.example` is allowed, and so is setting up from it: `[ -f .env ] \|\| cp .env.example .env`. | **Yes** |
 | [`honeytokens/`](honeytokens/) | **PostToolBatch** + PreToolUse + UserPromptSubmit | Fake keys as tripwires. The moment one shows up in anything the agent read, it stops before the model gets another turn and the session locks. Catches what slips past a blocking hook. | **Yes** |
 | `pre_tool_use_dependencies.py` | **PreToolUse** | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies this session. | **Yes** (or injects) |
-| `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`. A greppable audit trail of everything the agent did. | No |
-| `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. | No |
-| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. | **Yes** |
+| `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`. A greppable audit trail of everything the agent did. Recognisable credentials are masked, and a `.gitignore` beside the log keeps it out of commits. | No |
+| `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. Fenced as untrusted data, because a pull request can write all of it. | No |
+| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. Green only because a test was edited, renamed or deleted, and it blocks too. | **Yes** |
 | `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. | No |
 
 That split is the mental model: **pre = gate, post = log.** Pre-hooks fire before the action, so they can stop
@@ -59,7 +59,8 @@ Hooks from different settings files merge; they do not overwrite each other.
 
 Then pick your two edits:
 
-- `stop_tests_must_pass.py` → set `TEST_COMMAND` to your actual test command.
+- `stop_tests_must_pass.py` → set `TEST_COMMAND` to your actual test command. Variables that look like credentials
+  (`GH_TOKEN`, `DB_PASSWORD`, ...) are not passed to it; name the ones your suite needs in `KEEP_ENV`.
 - `pre_tool_use_dependencies.py` → copy `dependencies.example.json` to `.claude/hooks/dependencies.json` and
   declare your own couplings. **Until that file exists this hook allows everything**, so it is safe to install
   before you have configured it.
@@ -151,10 +152,26 @@ Command hooks are still the right default: they are instant, free, and you can r
 **Hooks run real code, automatically, with your credentials, with no sandbox.** Review a hook the way you
 review a CI script. Only run hooks you have read and trust. Same caution as an MCP server.
 
+That goes double for `stop_tests_must_pass.py`: on every stop it runs whatever test code is in the working tree,
+including code the agent just wrote or a pull request you checked out. It removes variables that are named like
+credentials first, but that is not a sandbox. The tests still run as you, can read your files, and see a password
+inside a variable such as `DATABASE_URL`. Do not enable it on a checkout you would not run by hand.
+
+**The action log can still hold a secret.** `post_tool_use_log.py` masks the shapes it knows: URL logins, bearer
+headers, `KEY=value`, common token prefixes. A password in any other position is logged as typed, so do not commit
+or share `logs/`.
+
 **Coverage is yours.** The hook is guaranteed to *run*. What it *catches* is only as good as the check you
 wrote. `pre_tool_use_secrets.py` covers three routes to a secret: the env file, the other credential files, and
 the process environment. That third one matters more than it looks, because a guard that blocks the env *file*
 but not the *environment* is mostly theatre when the same values are sitting right there in the shell.
+
+It splits a shell line into its commands and reads each one with the quoting resolved, so `cd x && env | sort`,
+`"$(env)"`, `rm -r -f` and `cat .env .env.example` are caught, while `env FOO=1 npm test` and
+`rm -r a && cp -f b c` pass. It still only reads the text. It does not follow variables, aliases or functions
+(`f=.env; cat $f`), and it does not know every route: a bare `set`, PowerShell's `env:` drive, and commands whose
+job is to print a login, such as `gh auth token`, all pass. It also cannot tell a command from a mention of one: a
+quoted string or a heredoc that contains `rm -r -f x` is refused too.
 
 What it deliberately does not cover is the two-step route: nothing stops the agent writing a script that reads
 the environment and then running it, because the run looks innocent. Closing that means inspecting the

@@ -249,8 +249,9 @@ obvious version of this script is not safe:
   is approve-once. The digit variant means stop asking, and for a Bash command
   that writes a permanent rule into the repository's settings file.
 - **It refuses a list of commands** and hands back with the command printed:
-  recursive deletes, force pushes, hard resets, `sudo`, piping the network into a
-  shell, publishing, formatting, killing processes, destructive SQL.
+  recursive or forced deletes, force pushes, hard resets, `sudo`, `doas` and
+  `pkexec`, piping the network into a shell, publishing, formatting, killing
+  processes, destructive SQL.
 
 **Do not rely on that refuse list, and understand why.** A pending permission
 prompt is usually not in the transcript yet. Measured live against a real
@@ -277,6 +278,11 @@ It also stops if an approval produces no new transcript records, because a
 keystroke that is not landing never starts landing by being repeated. Exit 0 is a
 completed turn, 2 is approvals not reaching the session or the prompt not being
 photographable, 3 is a deliberate stop for a human. Pass `--shot-dir` to keep a screenshot of every prompt it answered.
+
+**A capture can show a credential**, because it shows the command being asked about.
+Without `--shot-dir` the prompt it stopped on goes to `~/.screenctl/prompts/`, which
+only your user can open, and captures there are removed after a week. A directory you
+pass is yours: keep it outside the repo, and nothing in it is cleaned up.
 
 `python scripts/_test_autodrive.py` checks the refuse list and the pending-call
 detection. Run it after editing either.
