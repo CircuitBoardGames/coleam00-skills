@@ -18,7 +18,11 @@ The skill's own copy is never modified: every case runs against a temp clone.
 """
 import io, re, shutil, subprocess, sys, tempfile, pathlib
 
-SK = pathlib.Path(r"C:\Users\colem\OpenSource\skills\.claude\skills\build-dark-factory")
+HERE = pathlib.Path(__file__).resolve().parent
+SK = HERE.parent
+if not (SK / "scripts" / "_audit_runner.py").is_file() or not (SK / "SKILL.md").is_file():
+    print(f"no build-dark-factory skill at {SK}, so no audit was tested", file=sys.stderr)
+    sys.exit(2)
 
 CASES = [
     # (label, relative path under the COPY, find, replace, substring the audit must print)
@@ -35,7 +39,7 @@ CASES = [
     ("jargon back in a question the user reads", "references/interview.md",
      "### R2.2 - \"What would make you stop",
      "### R2.2 - \"What invariant must hold, and what would make you stop",
-     "no reason to know"),
+     "contains 'invariant'"),
     ("the output-discipline rule deleted", "SKILL.md",
      "## Output discipline - read this before you write a single word to the user",
      "## Some other heading entirely",
@@ -83,7 +87,8 @@ try:
             continue
         io.open(target, "w", encoding="utf-8", newline="\n").write(s.replace(find, repl, 1))
 
-        p = subprocess.run([sys.executable, str(dest / "scripts" / "_audit_runner.py")],
+        # --quiet: the `ok` lines name what was checked, so `want` could be found in one of those.
+        p = subprocess.run([sys.executable, str(dest / "scripts" / "_audit_runner.py"), "--quiet"],
                            capture_output=True, text=True, errors="replace", timeout=200)
         out = (p.stdout or "") + (p.stderr or "")
         fired = "FIND" in out and want in out
