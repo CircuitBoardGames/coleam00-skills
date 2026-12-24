@@ -29,6 +29,7 @@ The shell scripts get here through git.sh, the Python ones through run().
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -216,6 +217,15 @@ def filters_off(ref: str) -> str:
                if any(_must_run(n, known) for n in names) else "")) if said else ""
 
 
+def _has_bytes_of(file: Path, blob: str | None) -> bool:
+    """Is this regular file, byte for byte, what git has stored? git calls one changed that nobody touched, when it
+    was stored with CRLF and .gitattributes says `eol=lf`."""
+    if not blob or file.is_symlink() or not file.is_file():
+        return False
+    data = file.read_bytes()
+    return hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == blob
+
+
 def check_filters(tree) -> None:
     """Refuse when a node changed or added a file whose filter must run. Asked of the attributes in the INDEX,
     which is still the branch as it was: a node can write a .gitattributes."""
@@ -232,7 +242,13 @@ def check_filters(tree) -> None:
     if p.returncode != 0:
         raise Refused(f"cannot read the attributes in {tree}: {p.stderr.strip()[:200]}")
     fields, known = p.stdout.split("\0"), _filters()
-    bad = [f"{ascii(path)} ({name})" for path, name in zip(fields[::3], fields[2::3]) if _must_run(name, known)]
+    bad = [(path, name) for path, name in zip(fields[::3], fields[2::3]) if _must_run(name, known)]
+    if bad:
+        p = run("ls-files", "-s", "-z", cwd=tree)
+        if p.returncode != 0:
+            raise Refused(f"cannot read the index of {tree}: {p.stderr.strip()[:200]}")
+        index = {path: meta.split()[1] for meta, _, path in (e.partition("\t") for e in p.stdout.split("\0")[:-1])}
+        bad = [f"{ascii(path)} ({name})" for path, name in bad if not _has_bytes_of(Path(tree) / path, index.get(path))]
     if bad:
         raise Refused(f"{len(bad)} file(s) this lap changed must go through a git filter, and the runner runs none: "
                       f"{', '.join(bad[:5])}. Committed as they are, a secret would be on the remote in plain text, "

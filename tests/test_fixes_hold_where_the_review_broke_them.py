@@ -232,3 +232,19 @@ def test_what_a_killed_merge_left_parks_no_pr_and_the_advice_works(held):  # noq
     assert not held.merged(), "still on disk, where the next merge refuses it"
     out = _tick(held)
     assert held.merged() and _state(held) == "state: merged", out
+
+
+# ------------------------------------------------------------------ safegit.py
+@needs_bwrap
+@pytest.mark.parametrize("evil, wanted", [("", 0), ("open('n.ipynb', 'ab').write(b'secret')", 3)], ids=["untouched", "touched"])
+def test_a_filtered_file_that_only_git_calls_modified_stops_no_lap(repo, evil, wanted):  # noqa: F811
+    """`touched` PASSES ON BASE: what a node did change is refused as before."""
+    (repo.root / "n.ipynb").write_bytes(b"{}\r\n")
+    repo.commit("stored with CRLF")
+    (repo.root / ".gitattributes").write_text("*.ipynb text eol=lf filter=strip\n")
+    _git(repo.root, "add", ".gitattributes")
+    _git(repo.root, "commit", "-q", "-m", "attributes")
+    for key, value in (("clean", "cat"), ("smudge", "cat"), ("required", "true")):
+        _git(repo.root, "config", f"filter.strip.{key}", value)
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md", NODE_EVIL=evil)
+    assert rc == wanted and ("must go through a git filter" in out) is (wanted == 3), out

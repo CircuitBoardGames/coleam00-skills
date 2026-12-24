@@ -180,8 +180,10 @@ configuration that includes a file of the repository. It switches off hooks, `fs
 jail like the gate's; only `fetch` and `push` run outside, from the root checkout. The price: the
 runner does not use **Git LFS**, any other filter, or signed commits. The pre-flight names the filters
 your attributes ask for (`GIT_FILTERS_OFF`), and a lap that changed a file whose filter is `required`, or
-encrypts as git-crypt does, commits nothing and ends at `needs-human`: Git LFS sets `required`, so nodes
-can work beside assets and not on them. A branch that adds a
+has `crypt` in its name, commits nothing and ends at `needs-human`: Git LFS sets `required`, so nodes
+can work beside assets and not on them. Another filter that encrypts, such as `sops` or `age`, is recognised
+only by `required`: set `filter.<name>.required` to true in your git configuration, or a node's new secret is
+committed in plain text. A branch that adds a
 submodule is refused by `guard.py`. A repository in a git-ignored directory ends the lap as well,
 though git itself never looks there: a quick gate must not leave one in the worktree, as CMake's
 `FetchContent` (`build/_deps/*/.git`) and SwiftPM (`.build/checkouts`) do. Point such a build
