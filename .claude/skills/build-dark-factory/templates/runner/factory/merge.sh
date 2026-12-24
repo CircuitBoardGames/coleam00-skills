@@ -155,10 +155,14 @@ fi
 
 echo "MERGE_START branch=$BRANCH base=$BASE issue=${ISSUE:-$CLAIMED}"
 
-# Exit 75 is "in the queue": the callers must not park a PR that the next tick validates again.
+# What tell_once keeps about files that are in the way of this PR's merge, and of no other's.
+TOLD_FILES="merge-files-$(basename "${PR_FILE%.md}" | tr ':' '-')"
+
+# Exit 75 is "in the queue": the callers must not park a PR that the next tick validates or merges.
 # 75 and not a small number, because `set -e` passes on whatever a command in here exits with, and
 # `gh` says "not signed in" with 4. state.py counts the requeues and refuses one too many.
 requeue() {
+  told_over "$TOLD_FILES"
   if OUT="$(python factory/state.py requeue "$PR_FILE" 2>&1)"; then
     echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it if needed and judge that tree"
     exit 75
@@ -319,17 +323,22 @@ else
   # silently passed on the exact case it was written to catch. A guard that fails open is
   # worse than no guard, and it is the same shape as every other silent death in this
   # runner: a non-zero exit somewhere the author was not thinking about exits.
+  #
+  # A merge that is killed while git writes the files has staged nothing yet. It leaves the branch's new files
+  # untracked, and the others as the branch has them. Those are LEFT, and nothing is wrong with the PR.
   BLOCKERS=""
-  while read -r f; do
-    [ -n "$f" ] || continue
+  LEFT=""
+  while IFS= read -r -d '' f; do             # -z: git quotes a name that is not ASCII, and then finds no such file
     if ! git diff --quiet -- "$f" 2>/dev/null; then
-      BLOCKERS="$BLOCKERS $f(modified)"
+      if git diff --quiet "$HEAD_SHA" -- "$f" 2>/dev/null; then
+        LEFT="$LEFT $(printf %q "$f")"
+      else
+        BLOCKERS="$BLOCKERS $(printf %q "$f")(modified)"
+      fi
     elif [ -n "$(git ls-files --others --exclude-standard -- "$f" 2>/dev/null)" ]; then
-      BLOCKERS="$BLOCKERS $f(untracked)"
+      LEFT="$LEFT $(printf %q "$f")"
     fi
-  done <<EOF
-$(git diff --name-only "$BASE...$BRANCH" 2>/dev/null || true)
-EOF
+  done < <(git diff -z --name-only "$BASE...$BRANCH" 2>/dev/null || true)
   if [ -n "${BLOCKERS// /}" ]; then
     echo "MERGE_REFUSED: the working tree has uncommitted changes to file(s) this branch also changed: $BLOCKERS"
     echo "  This is NOT a merge conflict. Commit or stash those files and re-run the merge."
@@ -337,6 +346,15 @@ EOF
     echo "  the runner edits in place, so they are the usual cause."
     exit 1
   fi
+  if [ -n "$LEFT" ]; then
+    echo "MERGE_REFUSED: $BRANCH brings file(s) that are in this checkout already, and not committed:$LEFT"
+    echo "  A merge that was killed leaves them like this. Look at them, then take them off the disk:"
+    echo "    git clean -f -- <the new ones>      git restore -- <the changed ones>"
+    echo "  If git then names an index.lock and no git is running, the killed one left that too: delete it."
+    tell_once "$TOLD_FILES" "$BRANCH brings files that are in $ROOT already, and not committed:$LEFT" "$PR_FILE is not merged" 9>&-
+    exit 75
+  fi
+  told_over "$TOLD_FILES"
 
   # The commit below takes everything that is staged. That is this branch, and also what a merge left that was
   # killed before its commit: another PR's files, which may not have been allowed to merge.

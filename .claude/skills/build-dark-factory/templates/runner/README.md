@@ -256,7 +256,9 @@ once. A node that runs can lock that file as well, because reading it is enough.
 second clone that runs a factory on the same GitHub repository does not see it. On the file backend a merge is
 also refused while anything is staged in the checkout, because it would go into the merge's commit, and while the
 base branch cannot be checked out there, as when a killed git left its `index.lock`. The PRs stay
-`passed`, you are told once, and nothing is merged until you have cleared it.
+`passed`, you are told once, and nothing is merged until you have cleared it. The same goes for a merge that was
+killed while it wrote its files: they are in the checkout, untracked or as the branch has them, so that PR
+cannot be merged. It stays `passed`, and new work waits, until you have taken them off the disk.
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,
