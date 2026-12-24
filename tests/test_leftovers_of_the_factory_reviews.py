@@ -55,3 +55,36 @@ def test_a_file_with_other_changes_still_parks_the_pr__control(held):  # noqa: F
     held.write("app.py", "x = 3\n")
     out = _tick(held)
     assert "uncommitted changes" in out and _state(held) == "state: needs-human", out
+
+
+# ------------------------------------------------------------------ merge.sh by hand
+def _config(r, **values):
+    path = r.root / "factory/config.sh"
+    text = path.read_text()
+    for name, value in values.items():
+        text, n = re.subn(rf"(?m)^{name}=.*$", f'{name}="{value}"', text)
+        assert n == 1, name
+    path.write_text(text)
+
+
+def test_a_merge_by_hand_has_the_caps_of_config_sh_and_yours_win(held):  # noqa: F811
+    _config(held, FACTORY_SIZE_CAP=501, FACTORY_FILE_CAP=13, FACTORY_BINARY_CAP_KB=1025)
+    held.write("factory/guard.py", "import os\nprint('CAPS', *(os.environ.get(f'FACTORY_{n}') for n in "
+                                   "('SIZE_CAP', 'FILE_CAP', 'BINARY_CAP_KB', 'AUTONOMY')))\n")
+    held.record("passed")
+    rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_FILE_CAP="99", FACTORY_AUTONOMY="1")
+    assert rc == 0 and "CAPS 501 99 1025 1\n" in out and "MERGE_NOTE" not in out, out
+
+
+def test_a_merge_by_hand_waits_as_long_as_config_sh_says(held, holder):  # noqa: F811
+    _config(held, FACTORY_MERGE_WAIT_SECONDS=0)
+    held.record("passed")
+    rc, out = held.sh("timeout", "20", "bash", "factory/merge.sh", PR)
+    assert rc == 75 and "for 0s" in out, out
+
+
+def test_a_config_sh_that_cannot_be_read_is_said(held):  # noqa: F811
+    held.write("factory/config.sh", "FACTORY_SIZE_CAP=0\nif\n")
+    held.record("passed")
+    rc, out = held.sh("bash", "factory/merge.sh", PR)
+    assert rc == 0 and out.count("MERGE_NOTE: cannot read factory/config.sh") == 1, out

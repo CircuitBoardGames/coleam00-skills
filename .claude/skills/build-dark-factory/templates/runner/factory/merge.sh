@@ -47,6 +47,13 @@ if [ "${MERGE_GAVE_UP:-}" = "$$" ]; then
   exit 75
 fi
 if [ "${MERGE_LOCKED_BY:-}" != "$$" ]; then
+  # gate.sh and the dispatcher have read config.sh and exported it. By hand nobody has, and what it says of these did
+  # not count. In a subshell, because it sets more than these. A variable that you set for this command still wins.
+  MERGE_SETTINGS="$(. factory/config.sh >/dev/null 2>&1 || exit 1
+    for v in FACTORY_MERGE_WAIT_SECONDS FACTORY_SIZE_CAP FACTORY_FILE_CAP FACTORY_BINARY_CAP_KB; do
+      if [ -n "${!v+x}" ]; then printf '[ -n "${%s+x}" ] || export %s=%q\n' "$v" "$v" "${!v}"; fi
+    done)" || { MERGE_SETTINGS=""; echo "MERGE_NOTE: cannot read factory/config.sh, so its FACTORY_MERGE_WAIT_SECONDS and its size caps do not apply"; }
+  eval "$MERGE_SETTINGS"
   MERGE_LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/factory-merge.lock" \
     || { echo "MERGE_REFUSED: cannot find the git directory of $ROOT"; exit 1; }
   MERGE_LOCKED_BY=$$ exec python -I -c '

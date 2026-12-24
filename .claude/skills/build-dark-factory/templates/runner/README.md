@@ -260,6 +260,10 @@ base branch cannot be checked out there, as when a killed git left its `index.lo
 killed while it wrote its files: they are in the checkout, untracked or as the branch has them, so that PR
 cannot be merged. It stays `passed`, and new work waits, until you have taken them off the disk.
 
+**`merge.sh` by hand reads `FACTORY_MERGE_WAIT_SECONDS` and the three size caps from `config.sh`**, and a variable you
+set for the command wins: `FACTORY_SIZE_CAP=900 bash factory/merge.sh <target>`. It reads nothing else there: if you set
+`FACTORY_BACKEND` or `FACTORY_MAX_PARALLEL` in `config.sh`, run `. factory/config.sh` first.
+
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,
 because a rebase drops what was changed inside them. A push that fails twice ends the validation at `needs-human`, because
