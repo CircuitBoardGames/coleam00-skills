@@ -137,19 +137,22 @@ def run_settings(no_hooks: bool = False, hooks_only: str | None = None,
 
 # All that a cache hook sees of the operator's environment. The command is the TARGET repo's text, so
 # this is a list of what it gets: a list of what to drop misses the next credential's name.
-# The second line is what `shell=True` needs on Windows.
+# The second line is what `shell=True` needs on Windows. The locale names are spelled out, because
+# people carry other values over SSH under invented LC_ names.
 CACHE_HOOK_ENV = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TERM", "TMPDIR",
-                  "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "TEMP", "TMP"}
+                  "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "TEMP", "TMP",
+                  *("LC_" + n for n in ("ALL", "CTYPE", "COLLATE", "MESSAGES", "MONETARY", "NUMERIC", "TIME"))}
 
 
 def cache_hook_env(root: Path) -> dict:
-    env = {k: v for k, v in os.environ.items() if k in CACHE_HOOK_ENV or k.startswith("LC_")}
+    env = {k: v for k, v in os.environ.items() if k in CACHE_HOOK_ENV}
     return {**env, "CLAUDE_PROJECT_DIR": str(root)}
 
 
 def shown(command: str) -> str:
-    """A command as a person can check it: an escape sequence in it could hide the rest of the line."""
-    return command if command.isprintable() else repr(command)
+    """A command as a person can check it: escape sequences and characters that look blank are spelled
+    out, and the length shows when the text was cut on its way to the reader."""
+    return f"({len(command)} characters) {ascii(command)}"
 
 
 def cache_hook_commands(root: Path, match: str) -> list[str]:
@@ -165,13 +168,12 @@ def cache_hook_commands(root: Path, match: str) -> list[str]:
     return commands
 
 
-def snapshot_cache_hooks(root: Path, match: str, outdir: Path) -> list[Path]:
-    """Run each project SessionStart hook whose command contains `match` ONCE, and keep its output.
+def snapshot_cache_hooks(root: Path, commands: list[str], outdir: Path) -> list[Path]:
+    """Run each of `commands` (from `cache_hook_commands`) ONCE, and keep its output.
 
     This runs the target repo's own shell commands as the operator, so main() calls it only with
-    --run-cache-hooks. The control arm replays these snapshots with `cat`, so every control run sees
+    --run-cache-hooks, and hands it the very list it showed: settings.json is not read again. The control arm replays these snapshots with `cat`, so every control run sees
     the same injected text even if the live source (a wiki page, say) changes mid-experiment."""
-    commands = cache_hook_commands(root, match)
     outdir.mkdir(parents=True, exist_ok=True)
     env = cache_hook_env(root)
     event = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
@@ -423,12 +425,19 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
             if "caches" in strip_surfaces or stripped_plugin:
                 # Rewritten in BOTH arms: left alone, every project hook and project-enabled plugin
                 # runs in both, and a recall plugin's retain would write to the live bank.
+                # A tracked settings.local.json is loaded beside settings.json, so it goes too.
+                if (wt / ".claude").is_symlink():
+                    raise RuntimeError("the repo's .claude is a symlink; changing the settings behind it "
+                                       "could change files outside this run's tree")
                 (wt / ".claude").mkdir(exist_ok=True)
+                for name in ("settings.json", "settings.local.json"):   # a link goes, not its target
+                    (wt / ".claude" / name).unlink(missing_ok=True)
                 (wt / ".claude" / "settings.json").write_text(
                     json.dumps(surface_project_settings(arm, snapshots or [], strip_caches,
                                                         stripped_plugin)),
                     encoding="utf-8")
-                hide_stripped(wt, [".claude/settings.json"])
+                hide_stripped(wt, [".claude/settings.json", *git(
+                    ["ls-files", "--", ".claude/settings.local.json"], wt).splitlines()])
                 if arm == STRIPPED and stripped_plugin:
                     rec["stripped_plugin"] = stripped_plugin
                 if arm == STRIPPED and "caches" in strip_surfaces:
@@ -621,7 +630,8 @@ def main() -> int:
         print(f"strip   {', '.join(strip_surfaces)} in the second arm; the repo layer stays whole in both")
         if "caches" in strip_surfaces:
             print(f"        caches = project SessionStart hooks matching {args.cache_hook_match!r}, "
-                  "snapshotted once; every other project hook and plugin is off in both arms")
+                  "snapshotted once; every other hook and plugin in the project's settings files is off "
+                  "in both arms")
     else:
         print(f"scope   {args.scope} ({len(targets)} files stripped in the stripped arm)")
     for command in cache_commands:
@@ -675,7 +685,7 @@ def main() -> int:
     out = Path(args.out) if args.out else root / ".ablation" / stamp
     out.mkdir(parents=True, exist_ok=True)
     exclude_results(root, out)
-    snapshots = (snapshot_cache_hooks(root, args.cache_hook_match, out / "cache-snapshots")
+    snapshots = (snapshot_cache_hooks(root, cache_commands, out / "cache-snapshots")
                  if "caches" in strip_surfaces else None)
     strip_caches = tuple(args.strip_cache)
     for text in strip_caches:  # one page at a time must still strip SOMETHING (hub#1780)

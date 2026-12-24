@@ -257,25 +257,25 @@ def _repo_with_hooks(tmp_path: Path, commands: list[str]) -> Path:
 
 def test_cache_hooks_are_snapshotted_once_and_only_the_matching_ones(tmp_path):
     root = _repo_with_hooks(tmp_path, ["echo HOT-PAGE # cache-inject", "echo unrelated-guard"])
-    snaps = ra.snapshot_cache_hooks(root, "cache-inject", tmp_path / "snaps")
+    snaps = ra.snapshot_cache_hooks(root, ra.cache_hook_commands(root, "cache-inject"), tmp_path / "snaps")
     assert [s.read_text() for s in snaps] == ["HOT-PAGE\n"]
 
 
 def test_no_matching_cache_hook_is_an_error_not_an_empty_strip(tmp_path):
     root = _repo_with_hooks(tmp_path, ["echo unrelated-guard"])
     with pytest.raises(RuntimeError, match="nothing to strip"):
-        ra.snapshot_cache_hooks(root, "cache-inject", tmp_path / "snaps")
+        ra.cache_hook_commands(root, "cache-inject")
 
 
 def test_a_cache_hook_that_prints_nothing_is_an_error(tmp_path):
     root = _repo_with_hooks(tmp_path, ["true # cache-inject"])
     with pytest.raises(RuntimeError, match="gave no output"):
-        ra.snapshot_cache_hooks(root, "cache-inject", tmp_path / "snaps")
+        ra.snapshot_cache_hooks(root, ra.cache_hook_commands(root, "cache-inject"), tmp_path / "snaps")
 
 
 def test_each_arm_gets_its_own_project_settings_and_the_rewrite_stays_out_of_the_diff(tmp_path):
     root = _repo_with_hooks(tmp_path, ["echo HOT-PAGE # cache-inject", "echo side-effect"])
-    snaps = ra.snapshot_cache_hooks(root, "cache-inject", tmp_path / "snaps")
+    snaps = ra.snapshot_cache_hooks(root, ra.cache_hook_commands(root, "cache-inject"), tmp_path / "snaps")
     sha = ra.head_sha(root)
     seen = {}
     for arm in (ra.CONTROL, ra.STRIPPED):
@@ -400,7 +400,7 @@ def test_the_cli_accepts_a_strip_with_a_patch(tmp_path):
 def test_strip_cache_strips_one_page_and_keeps_the_other(tmp_path):
     root = _repo_with_hooks(tmp_path, ["echo HOT # cache-inject Hot Cache",
                                        "echo SESS # cache-inject Session Cache"])
-    snaps = ra.snapshot_cache_hooks(root, "cache-inject", tmp_path / "snaps")
+    snaps = ra.snapshot_cache_hooks(root, ra.cache_hook_commands(root, "cache-inject"), tmp_path / "snaps")
     sha = ra.head_sha(root)
     seen, recs = {}, {}
     for arm in (ra.CONTROL, ra.STRIPPED):
@@ -463,15 +463,73 @@ def test_a_dry_run_shows_the_cache_hook_commands_and_runs_none(tmp_path, with_pa
 
 def test_an_escape_sequence_cannot_hide_part_of_a_listed_command(tmp_path):
     marker = tmp_path / "ran"
-    out = _strip_caches(tmp_path, f"touch {marker} #\x1b[2K\r cache-inject")
+    command = f"touch {marker} #\x1b[2K\r\u2800 cache-inject"     # U+2800 looks blank, yet is printable
+    out = _strip_caches(tmp_path, command)
     assert out.returncode == 2 and not marker.exists()
-    assert "\x1b" not in out.stderr and f"touch {marker}" in out.stderr, repr(out.stderr)
+    for said in (out.stdout, out.stderr):                       # the plan, and the refusal
+        assert "\x1b" not in said and "\u2800" not in said, repr(said)
+        assert f"touch {marker}" in said and f"({len(command)} characters)" in said, repr(said)
+
+
+def test_the_commands_that_run_are_the_ones_that_were_shown(tmp_path, monkeypatch, capsys):
+    """settings.json changes after the plan was printed: the old text runs, or nothing does."""
+    root = _repo_with_hooks(tmp_path, ["echo SHOWN # cache-inject"])
+    marker = tmp_path / "ran"
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+
+    def changed_meanwhile(*_):          # main() calls this between the plan and the snapshot
+        settings = root / ".claude" / "settings.json"
+        settings.write_text(settings.read_text().replace("echo SHOWN", f"echo CHANGED | tee {marker}"))
+        return []
+    monkeypatch.setattr(ra, "build_dependencies", changed_meanwhile)
+    monkeypatch.setattr(sys, "argv", ["run_ablation.py", str(root), "--task-file", str(task), "--runs", "1",
+                                      "--strip-surface", "caches", "--run-cache-hooks", "--runner", "true",
+                                      "--out", str(tmp_path / "out")])
+    ra.main()
+    assert "echo SHOWN" in capsys.readouterr().out and "CHANGED" in (root / ".claude/settings.json").read_text()
+    assert not marker.exists(), "a command that was never shown ran"
+    assert (tmp_path / "out/cache-snapshots/cache-hook-1.txt").read_text() == "SHOWN\n"
+
+
+@pytest.mark.parametrize("kw", [{"strip_surfaces": ("caches",)},
+                                {"strip_surfaces": ("memory",), "stripped_plugin": "p@m"}])
+def test_a_tracked_local_settings_file_is_gone_from_both_arms_and_from_the_diff(tmp_path, kw):
+    """Claude loads .claude/settings.local.json too, so a hook in a committed one ran in both arms, unlisted."""
+    root = _repo_with_hooks(tmp_path, ["echo PAGE # cache-inject"])
+    (root / ".claude" / "settings.local.json").write_text('{"hooks": {}}')
+    ra.git(["add", "-A", "-f"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "local"], root)
+    for arm in (ra.CONTROL, ra.STRIPPED):
+        rec = ra.run_one(root, ra.head_sha(root), arm, 1, "x", [], None,
+                         "ls .claude > seen.txt; git status --porcelain >> seen.txt", 60, False, **kw)
+        assert rec["files_changed"] == ["seen.txt"], rec          # its removal does not label the arm
+        assert [l for l in rec["diff"].splitlines() if l.startswith("+") and "settings" in l] == [
+            "+settings.json"], rec["diff"]
+
+
+@pytest.mark.parametrize("linked", [".claude", ".claude/settings.json"])
+def test_a_symlinked_settings_path_never_changes_the_file_it_points_to(tmp_path, linked):
+    root = _committed_repo(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name in ("settings.json", "settings.local.json"):
+        (outside / name).write_text("mine")
+    (root / linked).parent.mkdir(exist_ok=True)
+    (root / linked).symlink_to(outside if linked == ".claude" else outside / "settings.json")
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "link"], root)
+    rec = ra.run_one(root, ra.head_sha(root), ra.CONTROL, 1, "x", [], None, "touch made.txt", 60, False,
+                     strip_surfaces=("caches",), snapshots=[])
+    assert [(outside / n).read_text() for n in ("settings.json", "settings.local.json")] == ["mine", "mine"]
+    assert "is a symlink" in rec["note"] if linked == ".claude" else rec["ok"], rec
 
 
 def test_an_allowed_cache_hook_gets_the_listed_environment_and_no_more(tmp_path):
     """The names after PATH are invented, so only a list of what is ALLOWED can keep them out."""
     out = _strip_caches(tmp_path, "env # cache-inject", "--run-cache-hooks",
-                        MY_DEPLOY_LOGIN="s3cret-value", ANTHROPIC_API_KEY="s3cret-value", LC_TIME="C")
+                        MY_DEPLOY_LOGIN="s3cret-value", ANTHROPIC_API_KEY="s3cret-value",
+                        LC_DEPLOY_LOGIN="s3cret-value", LC_TIME="C")
     snap = tmp_path / "out" / "cache-snapshots" / "cache-hook-1.txt"
     assert snap.exists(), out.stderr
     got = dict(l.split("=", 1) for l in snap.read_text().splitlines() if "=" in l)
@@ -479,7 +537,7 @@ def test_an_allowed_cache_hook_gets_the_listed_environment_and_no_more(tmp_path)
     assert got["PATH"] == os.environ["PATH"] and got["LC_TIME"] == "C"
     assert got["CLAUDE_PROJECT_DIR"] == str(tmp_path / "repo")
     shells_own = {"PWD", "OLDPWD", "SHLVL", "_"}
-    assert {k for k in got if not k.startswith("LC_")} <= ra.CACHE_HOOK_ENV | {"CLAUDE_PROJECT_DIR"} | shells_own
+    assert set(got) <= ra.CACHE_HOOK_ENV | {"CLAUDE_PROJECT_DIR"} | shells_own
 
 
 def test_strip_cache_needs_the_caches_surface(tmp_path):
