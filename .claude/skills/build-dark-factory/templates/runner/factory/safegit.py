@@ -4,6 +4,7 @@
     python factory/safegit.py check-tree <dir>     is there a repository inside this worktree?
     python factory/safegit.py filters <ref>        which filters your attributes ask for, and do not get
     python factory/safegit.py check-filters <dir>  did a node change a file that must go through one?
+    python factory/safegit.py begins <ref> <file>  is it what that commit has, or the beginning of it?
     python factory/safegit.py env                  the settings below, as shell exports
 
 GIT EXECUTES WHAT A TREE TELLS IT TO, and the runner points git at trees a model wrote. A
@@ -226,6 +227,16 @@ def _has_bytes_of(file: Path, blob: str | None) -> bool:
     return hashlib.new("sha1" if len(blob) == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest() == blob
 
 
+def begins(ref: str, path: str) -> bool:
+    """Is this file of the root checkout what `ref` has, or the beginning of it, as a git that was killed leaves it?
+    One that is gone counts: git takes the old file away before it writes the new one."""
+    p, file = run("cat-file", "blob", f"{ref}:{path}", input=b""), ROOT / path
+    if p.returncode != 0 or file.is_symlink():
+        return p.returncode == 0 and os.fsencode(os.readlink(file)) == p.stdout
+    return not file.exists() or (file.is_file() and file.stat().st_size <= len(p.stdout)
+                                 and p.stdout.startswith(file.read_bytes()))
+
+
 def check_filters(tree) -> None:
     """Refuse when a node changed or added a file whose filter must run. Asked of the attributes in the INDEX,
     which is still the branch as it was: a node can write a .gitattributes."""
@@ -352,6 +363,8 @@ def main(argv: list[str]) -> int:
         if argv[:1] == ["check-filters"] and len(argv) == 2:
             check_filters(os.path.realpath(argv[1]))
             return 0
+        if argv[:1] == ["begins"] and len(argv) == 3:
+            return 0 if begins(*argv[1:]) else 1
         if argv[:1] == ["filters"] and len(argv) == 2:
             said = filters_off(argv[1])
             if said:

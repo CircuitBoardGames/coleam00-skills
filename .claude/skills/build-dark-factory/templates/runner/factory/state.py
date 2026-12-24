@@ -162,11 +162,8 @@ def requeue(target: str, setter, stay: bool = False) -> int:
         n = 0
     if n >= REQUEUE_LIMIT:
         _forget_requeues(target)
-        print(f"REQUEUE_LIMIT: {target} went back to the validator {n} times in a row and still cannot be "
-              f"merged. Its branch or the base branch keeps moving while it is validated, or the "
-              f"validated commit is not the one on the branch" if not stay else
-              f"REQUEUE_LIMIT: {target} was put off {n} times in a row, and GitHub still does not say whether "
-              f"it can be merged. Look at the PR there")
+        print(f"REQUEUE_LIMIT: {target} was not merged {n} times in a row, each time for something that another try or "
+              f"another validation can clear, and it cannot be merged now. The reason is the line before this one")
         return 1
     os.makedirs(os.path.dirname(path), exist_ok=True)      # not written is not counted: an error ends it
     with open(path, "w", encoding="utf-8") as fh:

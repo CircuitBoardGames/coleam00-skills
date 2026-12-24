@@ -34,19 +34,70 @@ def _branch_has(r, name):
     r.record("passed")
 
 
-@pytest.mark.parametrize("left, text, advice", [("new.py", "y = 1\n", "git clean -f"), ("n\u00e9w.py", "y =", "git clean -f"),
-                                                ("app.py", "x = 2\n", "git restore")], ids=["new", "half-written", "changed"])
-def test_files_that_a_killed_merge_wrote_park_no_pr(held, left, text, advice):  # noqa: F811
+def _follow_the_advice(r, out):
+    commands = [line.strip() for line in out.splitlines() if line.strip().startswith("git --literal-pathspecs")]
+    assert commands, out
+    subprocess.run(["bash", "-e", "-c", "\n".join(commands)], cwd=r.root, check=True)
+
+
+@pytest.mark.parametrize("left, text", [("new.py", "y = 1\n"), ("n\u00e9w.py", "y ="), ("n*", "y = 1\n"), ("app.py", "x = 2\n"),
+                                        ("app.py", "x =")], ids=["new", "half-written", "pattern", "changed", "half-changed"])
+def test_files_that_a_killed_merge_wrote_park_no_pr(held, left, text):  # noqa: F811
     _branch_has(held, left if left != "app.py" else "new.py")
     held.write(left, text)
+    held.write("notes.txt", "a person's\n")
     for _ in range(2):
         out = _tick(held)
         assert "in this checkout already" in out and _state(held) == "state: passed" and _told(held) == 1, out
-    assert f"{advice} -- <" in out, out
-    subprocess.run([*advice.split(), "--", left], cwd=held.root, check=True)
+    _follow_the_advice(held, out)
+    assert (held.root / "notes.txt").read_text() == "a person's\n", out
     out = _tick(held)
     assert _state(held) == "state: merged" and (held.root / "app.py").read_text() == "x = 2\n", out
     assert not list((held.root / ".factory/locks-runtime").glob("told-merge-files*")), "the next time nobody would hear of it"
+
+
+def _brings(held, name, same_as_the_record=False):  # noqa: F811
+    ignore = held.root / ".gitignore"            # as shipped: the PR records are not ignored
+    ignore.write_text(ignore.read_text().replace(".factory/\n", ".factory/validated/\n.factory/locks-runtime/\n"))
+    _branch_has(held, "new.py")
+    record = (held.root / PR).read_text()
+    _git(held.root, "checkout", "-q", "factory/0003-widget")
+    (held.root / PR).unlink()
+    held.write(name, record if same_as_the_record else "y = 1\n")
+    _git(held.root, "--literal-pathspecs", "add", "-f", "--", name)
+    _git(held.root, "commit", "-q", "-m", "name")
+    _git(held.root, "checkout", "-q", "main")
+    held.record("passed")
+
+
+@pytest.mark.parametrize("name, there", [(PR, None), (PR, "the same"), ("notes.txt", "a person's\n"), ("notes.txt", "y = 1\nmore\n")],
+                         ids=["record", "same-record", "other-content", "longer"])
+def test_a_branch_does_not_stop_the_queue_by_a_file_name(held, name, there):  # noqa: F811
+    """PASSES ON BASE: main parks each of these too; at 76cd9aa the PR stayed `passed` for ever, and all others waited."""
+    _brings(held, name, there == "the same")
+    if name != PR:
+        held.write(name, there)
+    out = _tick(held)
+    assert _state(held) == "state: needs-human" and "git --literal-pathspecs" not in out and not held.merged(), out
+
+
+@pytest.mark.parametrize("name", ["*", ".factory/prs/*"])
+def test_a_star_in_a_file_name_is_no_pattern(held, name):  # noqa: F811
+    _brings(held, name)
+    held.write("notes.txt", "a person's\n")
+    out = _tick(held)
+    assert _state(held) == "state: merged" and (held.root / "notes.txt").read_text() == "a person's\n", out
+
+
+def test_a_persons_file_that_the_branch_has_too_holds_the_queue_for_a_while(held):  # noqa: F811
+    _branch_has(held, "new.py")
+    held.write("new.py", "y = 1\n")
+    for state, told in (("passed", 1), ("passed", 1), ("needs-human", 2)):
+        out = _tick(held)
+        assert _state(held) == f"state: {state}" and _told(held) == told, out
+    held.record("passed")                        # set back with the file still there
+    out = _tick(held)
+    assert _state(held) == "state: passed" and _told(held) == 3, out
 
 
 def test_a_file_with_other_changes_still_parks_the_pr__control(held):  # noqa: F811
@@ -107,7 +158,7 @@ def test_an_unknown_merge_state_reaches_a_human_with_no_new_validation(quick, sa
         assert "MERGE_POSTPONED" in out and "DISPATCH" not in out and not _merges(calls), (tick, out)
         assert quick.labels_now() == ["factory:approved"], (tick, out)
     out, calls = _next(quick)
-    assert "REQUEUE_LIMIT" in out and quick.labels_now() == ["factory:needs-human"] and not _merges(calls), out
+    assert "REQUEUE_LIMIT" in out and "was not merged 2 times in a row" in out and quick.labels_now() == ["factory:needs-human"] and not _merges(calls), out
 
 
 def test_a_merge_state_that_github_works_out_later_merges_what_was_validated(quick):  # noqa: F811

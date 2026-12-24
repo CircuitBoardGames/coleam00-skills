@@ -169,7 +169,7 @@ TOLD_FILES="merge-files-$(basename "${PR_FILE%.md}" | tr ':' '-')"
 # 75 and not a small number, because `set -e` passes on whatever a command in here exits with, and
 # `gh` says "not signed in" with 4. state.py counts the requeues and refuses one too many.
 requeue() {             # requeue [stay]     stay: it remains `passed`, and only the merge is tried again
-  told_over "$TOLD_FILES"
+  [ "${1:-}" = stay ] || told_over "$TOLD_FILES"
   if OUT="$(python factory/state.py requeue "$PR_FILE" "$@" 2>&1)"; then
     if [ "${1:-}" = stay ]; then
       echo "MERGE_POSTPONED: $PR_FILE stays 'passed'; the next tick tries the merge again, with no new validation"
@@ -178,6 +178,7 @@ requeue() {             # requeue [stay]     stay: it remains `passed`, and only
     fi
     exit 75
   fi
+  told_over "$TOLD_FILES"
   echo "MERGE_REFUSED: not requeued, $PR_FILE needs a human: $OUT"
   exit 1
 }
@@ -337,20 +338,33 @@ else
   # runner: a non-zero exit somewhere the author was not thinking about exits.
   #
   # A merge that is killed while git writes the files has staged nothing yet. It leaves the branch's new files
-  # untracked, and the others as the branch has them. Those are LEFT, and nothing is wrong with the PR.
+  # untracked, and the others as the branch has them; the last one may be cut off. Those are LEFT, and nothing is
+  # wrong with the PR. The branch chooses the names, so a name proves nothing: the content has to be the branch's,
+  # `*` in a name is no pattern, and the state of the factory is never one of them.
   BLOCKERS=""
-  LEFT=""
+  LEFT_NEW=""
+  LEFT_CHANGED=""
   while IFS= read -r -d '' f; do             # -z: git quotes a name that is not ASCII, and then finds no such file
-    if ! git diff --quiet -- "$f" 2>/dev/null; then
-      if git diff --quiet "$HEAD_SHA" -- "$f" 2>/dev/null; then
-        LEFT="$LEFT $(printf %q "$f")"
-      else
-        BLOCKERS="$BLOCKERS $(printf %q "$f")(modified)"
-      fi
-    elif [ -n "$(git ls-files --others --exclude-standard -- "$f" 2>/dev/null)" ]; then
-      LEFT="$LEFT $(printf %q "$f")"
+    name="$(printf %q "$f")"
+    if ! git diff --quiet -- ":(literal)$f" 2>/dev/null; then
+      how=modified
+    elif [ -n "$(git ls-files --others --exclude-standard -- ":(literal)$f" 2>/dev/null)" ]; then
+      how=untracked
+    else
+      continue
+    fi
+    case "$f" in .factory/*|issues/*) BLOCKERS="$BLOCKERS $name($how)"; continue ;; esac
+    if ! git diff --quiet "$HEAD_SHA" -- ":(literal)$f" 2>/dev/null \
+       && ! python factory/safegit.py begins "$HEAD_SHA" "$f" 2>/dev/null; then
+      BLOCKERS="$BLOCKERS $name($how)"
+    elif [ "$how" = untracked ]; then
+      LEFT_NEW="$LEFT_NEW $name"
+    else
+      LEFT_CHANGED="$LEFT_CHANGED $name"
     fi
   done < <(git diff -z --name-only "$BASE...$BRANCH" 2>/dev/null || true)
+  LEFT="$LEFT_NEW$LEFT_CHANGED"
+  if [ -z "$LEFT" ] || [ -n "$BLOCKERS" ]; then told_over "$TOLD_FILES"; fi
   if [ -n "${BLOCKERS// /}" ]; then
     echo "MERGE_REFUSED: the working tree has uncommitted changes to file(s) this branch also changed: $BLOCKERS"
     echo "  This is NOT a merge conflict. Commit or stash those files and re-run the merge."
@@ -360,13 +374,14 @@ else
   fi
   if [ -n "$LEFT" ]; then
     echo "MERGE_REFUSED: $BRANCH brings file(s) that are in this checkout already, and not committed:$LEFT"
-    echo "  A merge that was killed leaves them like this. Look at them, then take them off the disk:"
-    echo "    git clean -f -- <the new ones>      git restore -- <the changed ones>"
+    echo "  A merge that was killed leaves them like this. Each is what the branch has, or the beginning of it. These, in"
+    echo "  $ROOT, take them off the disk and touch nothing else:"
+    [ -z "$LEFT_NEW" ] || echo "    git --literal-pathspecs clean -f --$LEFT_NEW"
+    [ -z "$LEFT_CHANGED" ] || echo "    git --literal-pathspecs restore --$LEFT_CHANGED"
     echo "  If git then names an index.lock and no git is running, the killed one left that too: delete it."
     tell_once "$TOLD_FILES" "$BRANCH brings files that are in $ROOT already, and not committed:$LEFT" "$PR_FILE is not merged" 9>&-
-    exit 75
+    requeue stay                             # counted: they may be a person's all the same, and other work waits
   fi
-  told_over "$TOLD_FILES"
 
   # The commit below takes everything that is staged. That is this branch, and also what a merge left that was
   # killed before its commit: another PR's files, which may not have been allowed to merge.

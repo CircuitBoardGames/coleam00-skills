@@ -249,7 +249,8 @@ since, or fell behind the base, or that somebody marked `passed` with no record,
 It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
 it is parked at `needs-human` and you are told. A PR whose merge state GitHub has not worked out after half a minute
 of asking stays `passed`, and the next tick asks again, with no new validation. That is counted in the same row, so
-it ends at `needs-human` too. It is never merged on an unknown state, and until then it holds up new work.
+it ends at `needs-human` too. It is never merged on an unknown state, and until then new work and the other PRs that
+passed wait; fixes and validations go on.
 Any other result, `needs-human` included, starts the count again.
 
 **One merge at a time.** `merge.sh` takes a lock before it reads anything, so with `FACTORY_MAX_PARALLEL`
@@ -261,8 +262,11 @@ second clone that runs a factory on the same GitHub repository does not see it. 
 also refused while anything is staged in the checkout, because it would go into the merge's commit, and while the
 base branch cannot be checked out there, as when a killed git left its `index.lock`. The PRs stay
 `passed`, you are told once, and nothing is merged until you have cleared it. The same goes for a merge that was
-killed while it wrote its files: they are in the checkout, untracked or as the branch has them, so that PR
-cannot be merged. It stays `passed`, and new work waits, until you have taken them off the disk.
+killed while it wrote its files: they are in the checkout, as the branch has them, or the last one cut off, and that PR
+cannot be merged until you have run the commands that the log gives for it. It stays `passed` for two tries (more
+with `FACTORY_MAX_PARALLEL`), in which new work and the other PRs that passed wait, and then goes to `needs-human`: the files
+may be your own, and the same as the branch's by chance. A file with any other content, and any in `.factory/` or
+`issues/`, parks the PR at once.
 
 **`merge.sh` by hand reads `FACTORY_MERGE_WAIT_SECONDS` and the three size caps from `config.sh`**, and a variable you
 set for the command wins: `FACTORY_SIZE_CAP=900 bash factory/merge.sh <target>`. It reads nothing else there: if you set
