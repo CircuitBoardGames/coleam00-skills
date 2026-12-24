@@ -121,7 +121,8 @@ User-level hooks still run. `--variant-patch` leaves the layer whole in the seco
 the patch instead (a shortened message, a reworded rule), so the two arms differ by exactly that edit.
 Both arms get their hooks from FILE as it stands, so patch the scripts those hooks call: a patch to FILE or the
 project's `.claude/settings.json` or `.claude/settings.local.json` would test nothing and is refused.
-Patch only files the task has no reason to edit: the patched paths are hidden from the captured diff.
+Patch only files the task has no reason to edit: the patch itself is never in the captured diff, but
+the agent's own edit to a patched file is, in the second arm on top of the patched text.
 
 **Under `-p`, `acceptEdits` approves edits and filesystem commands only**: every other Bash call is a
 prompt nobody answers, so no arm can run the test it wrote, and a rule about verifying work cannot be
