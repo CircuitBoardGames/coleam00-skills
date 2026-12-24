@@ -151,8 +151,14 @@ def cache_hook_env(root: Path) -> dict:
 
 def shown(command: str) -> str:
     """A command as a person can check it: escape sequences and characters that look blank are spelled
-    out, and the length shows when the text was cut on its way to the reader."""
-    return f"({len(command)} characters) {ascii(command)}"
+    out, so are runs of spaces, which would wrap into what looks like a line of its own, and the length
+    shows when the text was cut on its way to the reader."""
+    spelled = re.sub(" {3,}", lambda m: r"\x20" * len(m[0]), ascii(command))
+    return f"({len(command)} characters) {spelled}"
+
+
+def listed(commands: list[str]) -> list[str]:
+    return [f"[{n}/{len(commands)}] {shown(c)}" for n, c in enumerate(commands, 1)]
 
 
 def cache_hook_commands(root: Path, match: str) -> list[str]:
@@ -160,9 +166,16 @@ def cache_hook_commands(root: Path, match: str) -> list[str]:
 
     Finding no hook is an error, not an empty strip: stripping nothing would report the caches as
     redundant."""
-    settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    commands = [h["command"] for g in settings.get("hooks", {}).get("SessionStart", [])
-                for h in g.get("hooks", []) if match in h.get("command", "")]
+    path = root / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        found = [h.get("command", "") for g in settings.get("hooks", {}).get("SessionStart", [])
+                 for h in g.get("hooks", [])]
+        if not all(isinstance(c, str) for c in found):
+            raise TypeError("a command there is not text")
+        commands = [c for c in found if match in c]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise RuntimeError(f"cannot read the SessionStart hooks in {path}: {e}") from e
     if not commands:
         raise RuntimeError(f"no project SessionStart hook command contains {match!r}; nothing to strip")
     return commands
@@ -603,8 +616,17 @@ def main() -> int:
         return 2
 
     targets = [] if (patch or strip_surfaces) else layer_targets(root, args.scope)
-    cache_commands = (cache_hook_commands(root, args.cache_hook_match)
-                      if "caches" in strip_surfaces else [])
+    try:
+        cache_commands = (cache_hook_commands(root, args.cache_hook_match)
+                          if "caches" in strip_surfaces else [])
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 2
+    strip_caches = tuple(args.strip_cache)
+    for text in strip_caches:  # one page at a time must still strip SOMETHING (hub#1780)
+        if not any(text in c for c in cache_commands):
+            print(f"--strip-cache {text!r} matches no cache hook; nothing to strip", file=sys.stderr)
+            return 2
     if patch:
         check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)
@@ -634,8 +656,8 @@ def main() -> int:
                   "in both arms")
     else:
         print(f"scope   {args.scope} ({len(targets)} files stripped in the stripped arm)")
-    for command in cache_commands:
-        print(f"          $ {shown(command)}")
+    for line in listed(cache_commands):
+        print(f"          {line}")
     for t in targets[:12]:
         print(f"          - {t['path']}")
     if len(targets) > 12:
@@ -674,8 +696,8 @@ def main() -> int:
     if cache_commands and not args.run_cache_hooks:
         print("\nNothing was run. --strip-surface caches has to run these commands from "
               f"{root / '.claude' / 'settings.json'} in a shell, as you:", file=sys.stderr)
-        for command in cache_commands:
-            print(f"    {shown(command)}", file=sys.stderr)
+        for line in listed(cache_commands):
+            print(f"    {line}", file=sys.stderr)
         print("They get a short list of environment variables, but can read and change every file you "
               "can. Read them, and the scripts they call; if you trust them, pass --run-cache-hooks.",
               file=sys.stderr)
@@ -685,14 +707,12 @@ def main() -> int:
     out = Path(args.out) if args.out else root / ".ablation" / stamp
     out.mkdir(parents=True, exist_ok=True)
     exclude_results(root, out)
-    snapshots = (snapshot_cache_hooks(root, cache_commands, out / "cache-snapshots")
-                 if "caches" in strip_surfaces else None)
-    strip_caches = tuple(args.strip_cache)
-    for text in strip_caches:  # one page at a time must still strip SOMETHING (hub#1780)
-        if not stripped_caches(snapshots or [], (text,)):
-            print(f"--strip-cache {text!r} matches no snapshotted cache hook; nothing to strip",
-                  file=sys.stderr)
-            return 2
+    try:
+        snapshots = (snapshot_cache_hooks(root, cache_commands, out / "cache-snapshots")
+                     if "caches" in strip_surfaces else None)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 2
 
     jobs = [(arm, i) for arm in (CONTROL, STRIPPED) for i in range(1, args.runs + 1)]
     print(f"\nrunning {total} sessions, writing to {out}\n")

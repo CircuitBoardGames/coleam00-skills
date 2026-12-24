@@ -417,16 +417,12 @@ def test_strip_cache_strips_one_page_and_keeps_the_other(tmp_path):
 
 
 def test_a_strip_cache_matching_no_page_is_an_error_not_an_empty_strip(tmp_path):
-    root = _repo_with_hooks(tmp_path, ["echo HOT # cache-inject Hot Cache"])
-    task = tmp_path / "task.md"
-    task.write_text("do a thing")
-    out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
-                          str(task), "--strip-surface", "caches", "--strip-cache", "Session Cache",
-                          "--runner", "true", "--runs", "1", "--out", str(tmp_path / "out"),
-                          "--run-cache-hooks"],
-                         capture_output=True, text=True)
-    assert out.returncode == 2 and "matches no snapshotted cache hook" in out.stderr, out.stderr
-    assert not list((tmp_path / "out").glob("*.diff"))           # no run started
+    """And it is said before the target repo's hooks run, not after."""
+    marker = tmp_path / "ran"
+    out = _strip_caches(tmp_path, f"echo HOT | tee {marker} # cache-inject Hot Cache",
+                        "--strip-cache", "Session Cache", "--run-cache-hooks")
+    assert not marker.exists() and not (tmp_path / "out").exists()
+    assert out.returncode == 2 and "matches no cache hook" in out.stderr, out.stderr
 
 
 # --- #31: the cache hooks are the target repo's own shell commands -------------------------------
@@ -469,6 +465,43 @@ def test_an_escape_sequence_cannot_hide_part_of_a_listed_command(tmp_path):
     for said in (out.stdout, out.stderr):                       # the plan, and the refusal
         assert "\x1b" not in said and "\u2800" not in said, repr(said)
         assert f"touch {marker}" in said and f"({len(command)} characters)" in said, repr(said)
+
+
+def test_listed_commands_are_numbered_and_a_run_of_spaces_cannot_fake_a_line(tmp_path):
+    fake = "[2/2] (4 characters) 'true'"
+    command = "touch x # cache-inject" + " " * 200 + fake
+    out = _strip_caches(tmp_path, command)
+    for said in (out.stdout, out.stderr):                       # the plan, and the refusal
+        assert f"[1/1] ({len(command)} characters)" in said, repr(said)
+        assert r"cache-inject\x20" in said and "   [2/2]" not in said, repr(said)
+
+
+def test_a_cache_hook_without_output_is_reported_with_its_command_and_its_variables(tmp_path):
+    out = _strip_caches(tmp_path, "false # \x1b[2K cache-inject", "--run-cache-hooks", MY_DEPLOY_LOGIN="x")
+    assert out.returncode == 2 and "Traceback" not in out.stderr, out.stderr
+    assert "gave no output (exit 1; it was given only " in out.stderr
+    names = out.stderr.split("given only ")[1].split("):")[0].split(", ")
+    assert {"CLAUDE_PROJECT_DIR", "PATH"} <= set(names) and "MY_DEPLOY_LOGIN" not in names, names
+    assert r"(25 characters) 'false # \x1b[2K cache-inject'" in out.stderr and "\x1b" not in out.stderr
+
+
+@pytest.mark.parametrize("settings, says", [
+    (None, "cannot read the SessionStart hooks"),
+    ("[]", "cannot read the SessionStart hooks"),
+    ('{"hooks": {"SessionStart": [{"hooks": [{"command": 5}]}]}}', "cannot read the SessionStart hooks"),
+    ('{"hooks": {"SessionStart": [{"hooks": [{"command": ["cache-inject"]}]}]}}', "is not text"),
+    ("{}", "nothing to strip"),
+])
+def test_settings_without_a_usable_cache_hook_are_an_error_not_a_traceback(tmp_path, settings, says):
+    root = _committed_repo(tmp_path)
+    if settings is not None:
+        (root / ".claude").mkdir()
+        (root / ".claude" / "settings.json").write_text(settings)
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file", str(task),
+                          "--strip-surface", "caches", "--dry-run"], capture_output=True, text=True)
+    assert out.returncode == 2 and says in out.stderr and "Traceback" not in out.stderr, out.stderr
 
 
 def test_the_commands_that_run_are_the_ones_that_were_shown(tmp_path, monkeypatch, capsys):
