@@ -706,6 +706,9 @@ def main() -> int:
             lost.update(dict.fromkeys(SETTINGS_FILES, "replace in both arms"))
         elif hooks_only and not args.runner:   # both arms get the hooks of that one file, read outside their trees
             lost.update(dict.fromkeys(SETTINGS_FILES, "do not load in either arm"))
+            for file in (Path(os.path.abspath(args.hooks_only)), Path(hooks_only)):   # as given, and behind a link
+                if file.is_relative_to(root):
+                    lost[file.relative_to(root).as_posix()] = "read from your own tree for both arms"
         patched = patched_paths(root, patch) if lost else set()
         for name, fate in lost.items():
             if where := touched(root, name, patched):

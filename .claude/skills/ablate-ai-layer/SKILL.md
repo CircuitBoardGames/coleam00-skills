@@ -119,7 +119,7 @@ runs only the hooks in that settings file, in both arms. Project and local setti
 they enable, are not loaded, so the guards under test fire and the side-effecting hooks do not.
 User-level hooks still run. `--variant-patch` leaves the layer whole in the second arm and applies
 the patch instead (a shortened message, a reworded rule), so the two arms differ by exactly that edit.
-Both arms get their hooks from FILE as it stands, so patch the scripts those hooks call: a patch to the
+Both arms get their hooks from FILE as it stands, so patch the scripts those hooks call: a patch to FILE or the
 project's `.claude/settings.json` or `.claude/settings.local.json` would test nothing and is refused.
 Patch only files the task has no reason to edit: the patched paths are hidden from the captured diff.
 

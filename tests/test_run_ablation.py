@@ -788,6 +788,31 @@ def test_a_patch_to_settings_that_hooks_only_does_not_load_is_refused(tmp_path, 
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("patched", ["hooks.json", "link.json"])
+def test_a_patch_to_the_hooks_only_file_itself_is_refused(tmp_path, patched):
+    """Before the fix both arms got the unpatched hooks, which read as "the new text makes no difference"."""
+    root = _committed_repo(tmp_path)
+    (root / "hooks.json").write_text("{}\n")
+    (root / "link.json").symlink_to("hooks.json")
+    patch = tmp_path / "hooks.patch"
+    patch.write_text("--- a/hooks.json\n+++ b/hooks.json\n@@ -1 +1,2 @@\n {}\n+\n" if patched == "hooks.json" else
+                     "diff --git a/link.json b/x.json\nsimilarity index 100%\nrename from link.json\nrename to x.json\n")
+    said = [_patched_dry_run(tmp_path, patch, "--hooks-only", str(root / "link.json"), *more)
+            for more in ([], ["--runner", "true"])]
+    assert said[0].returncode == 2 and said[1].returncode == 0, said          # --runner ignores --hooks-only
+    assert f"touches {patched}, which these flags read from your own tree for both arms" in said[0].stderr, said
+
+
+def _patched_dry_run(tmp_path: Path, patch: Path, *extra: str):
+    """The plan or the refusal for tmp_path/repo as it stands, committed first."""
+    ra.git(["add", "-A"], tmp_path / "repo")
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], tmp_path / "repo")
+    (tmp_path / "task.md").write_text("do a thing")
+    return subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(tmp_path / "repo"), "--task-file",
+                           str(tmp_path / "task.md"), "--variant-patch", str(patch), *extra, "--dry-run"],
+                          capture_output=True, text=True)
+
+
 @pytest.mark.parametrize("link, extra", [
     (".mcp.json", ["--no-hooks"]), (".claude/settings.json", PLUGIN), (".claude/settings.local.json", PLUGIN)])
 def test_a_patch_to_the_file_behind_a_link_is_refused_too(tmp_path, link, extra):
