@@ -60,6 +60,9 @@ TEST_GLOBS = (
     "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*", "**/*_test.go", "**/*_spec.rb",
 )
 
+# `*.test.*` is a test only with one of these endings, not `login.spec.js.mp4` or `foo.test.js.snap`.
+TEST_ENDINGS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".py", ".rb", ".php")
+
 # Folders that tools rewrite and empty on their own. Nothing in them is your test.
 IGNORED_DIRS = (".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache")
 
@@ -142,7 +145,8 @@ def _written_between(path: Path, start_ns: int, end_ns: int) -> bool:
 
 
 def _named_like_a_test(rel: str) -> bool:
-    return any(PurePosixPath(rel).match(glob[3:]) for glob in TEST_GLOBS if glob.startswith("**/"))
+    return any(PurePosixPath(rel).match(glob[3:]) and (not glob.endswith(".*") or rel.endswith(TEST_ENDINGS))
+               for glob in TEST_GLOBS if glob.startswith("**/"))
 
 
 def _remember_tests(root: Path, session_id: str, started_ns: int, written: set) -> None:
@@ -194,6 +198,18 @@ def _not_reported(root: Path, session_id: str) -> dict:
     reported = _snapshot(session_id).get("reported", {})
     return {rel: digest for rel, digest in _tampered_tests(root, session_id).items()
             if reported.get(rel, "") != digest}
+
+
+def _forget_restored(root: Path, session_id: str) -> None:
+    """A test that is back to its first state is no longer reported: the next change to it is a new one."""
+    state = _snapshot(session_id)
+    if state.get("reported"):
+        changed = _tampered_tests(root, session_id)
+        state["reported"] = {rel: digest for rel, digest in state["reported"].items() if rel in changed}
+        try:
+            _save_snapshot(session_id, state)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _names(tampered: dict) -> list:
@@ -312,6 +328,8 @@ def main() -> None:
 
         project_root = Path(data.get("cwd") or ".")
         session_id = str(data.get("session_id", ""))
+
+        _forget_restored(project_root, session_id)
 
         # Loop guard. Without this the hook blocks the stop, the agent works,
         # tries to stop again, is blocked again, forever. If Claude Code tells us

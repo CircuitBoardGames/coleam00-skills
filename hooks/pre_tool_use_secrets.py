@@ -85,7 +85,7 @@ _POINTS_AT_FILE = re.compile(
 # With `--env-file`, a command in a container that prints what was loaded. `export A=1` does not.
 _PRINTS_ENV_FILE = re.compile(
     r"(?:^|[\s;&|(]|--entrypoint=|/bin/)"
-    r"(?:env|export(?=[ \t]*(?:$|[\n;&|)>]|-p))|declare|compgen|set(?=\s*(?:$|[;&|)])))(?:$|[\s;&|)])")
+    r"(?:env|export(?=[ \t]*(?:$|[\n;&|)>]|\d>|-p))|declare|compgen|set(?=\s*(?:$|[;&|)])))(?:$|[\s;&|)])")
 # `docker compose config` prints it too, but not with one of these.
 _CONFIG_WITHOUT_VALUES = {"-q", "--quiet", "--services", "--images", "--profiles", "--volumes"}
 # What picks it from `docker inspect`: `{{json .}}`, `jq .`, `grep -i env`, not `{{.State.Status}}`.
@@ -160,9 +160,15 @@ _FILTERS = ("cat", "head", "tail", "sort", "uniq", "wc", "tr", "cut")
 _COPIES = ("cp", "mv", "ln", "install", "rsync", "scp", "copy", "copy-item", "move-item", "git mv")
 # Of those, the ones that stay on this machine. Under another secret name a file is still guarded: `mv .env .env.bak`.
 _LOCAL_COPIES = ("cp", "mv", "ln", "copy", "copy-item", "move-item", "git mv")
-_OTHER_TEMPLATE = re.compile(r"(?:.*/)?\.env\.(?:sample|template|dist)")  # `git mv .env.sample .env.example`
+# What `git mv` may rename: `.env.sample`, `.env.local.example`, a certificate. And a target that is a folder.
+_MAY_BE_RENAMED = re.compile(
+    r"(?:.*/)?\.env\.(?:[\w-]+\.)?(?:sample|template|dist|defaults?|example)(?:\.\w+)?|.*\.(?:pem|key)")
+_FOLDER = re.compile(r"(?:.*/)?\.{0,2}")
 _PREFERENCE = re.compile(r"-(?:(?:error|warning)action|[ew]a)", re.IGNORECASE)  # PowerShell: `-ErrorAction Stop`
 _GREPS = ("grep", "egrep", "fgrep", "git grep", "rg")
+_PRINTS_FILES = (*_FILTERS, *_GREPS, "sed", "awk", "less", "more", "bat", "nl", "tac", "strings", "xxd", "od",
+                 "hexdump", "base64", "jq", "yq", "diff", "get-content", "gc", "type", "select-string")
+_INTERPRETER = re.compile(r"python[\d.]*|node|deno|bun|ruby|perl|php|[gm]?awk")
 # Their options that take a value, as in _WRAPPERS.
 _GREP_OPTIONS = {
     "grep": ("ABCDdefm after-context before-context context binary-files devices directories exclude exclude-dir "
@@ -190,6 +196,7 @@ _PERL_CODE = re.compile(r"@|\?\??\{|\$(?!(?:\d|\{\d\})(?![\[{-])|[/|)]|$)")
 # A file that `source` loads. Anything else it prints line by line, as commands it cannot find.
 _ENV_FILE = re.compile(r"(?:.*/)?\.env(?:\.\w+)*")
 _VARIABLE = re.compile(r"\$(?:\{!?)?[A-Za-z_]")
+_NO_LINES = re.compile(r"-[a-zA-Z]*[clL]|--count|--files-")  # a grep that prints numbers or names
 _PRINT_CALL = re.compile(r"\b(?:printf?|puts|console\.log)\b")
 
 BLOCKED_ENV_MESSAGE = (
@@ -763,8 +770,8 @@ def _keeps_names(command: _Command) -> bool:
 
 
 def _prints_in_code(text: str) -> bool:
-    """True if a line of a program prints a variable that the shell has filled in: `print("$DATABASE_URL")`."""
-    calls = ((_PRINT_CALL.search(line), line) for line in text.split("\n"))
+    """True if a statement of a program prints a variable that the shell has filled in: `print("$DATABASE_URL")`."""
+    calls = ((_PRINT_CALL.search(line), line) for line in re.split(r"[\n;]", text))
     return any(call and _VARIABLE.search(line, call.end()) for call, line in calls)
 
 
@@ -779,9 +786,11 @@ def _prints_variables(command: _Command) -> bool:
             arg in ("xtrace", "verbose", "--xtrace", "--verbose") for arg in args[:_script_at(name, args) or 0])):
         return True
     if not command.writes and not command.line.owner:  # its output is seen
-        if any(text.bare and _prints_in_code(text) for text in command.texts):  # `python3 - <<EOF`
+        if _INTERPRETER.fullmatch(name) and any(text.bare and _prints_in_code(text) for text in command.texts):
             return True
-        if name in _GREPS and not _grep_options(name, args)[0] or name in ("sed", "awk"):
+        last = _name_and_args(command.line[-1])[0]  # not `grep -o , <<< "$X" | wc -l`, nor `| xargs ping`
+        if ((name in _GREPS and not _grep_options(name, args)[0] or name in ("sed", "awk"))
+                and last in _PRINTS_FILES and last != "wc"):
             return any(map(_VARIABLE.search, command.texts))
     texts = [*args, *command.texts]
     return ((_only_names(name, args) or name in _FILTERS) and name not in _PRINTS_NOTHING
@@ -800,7 +809,10 @@ def _prints_env_file(command: _Command) -> bool:
         return not command.writes and (not picks or any(map(_PICKS_ENV.search, picks)))
     if not any(arg.startswith("--env-file") for arg in args):
         return False
-    before = set(itertools.takewhile(lambda arg: arg not in ("exec", "run"), args))  # not `exec web npm config`
+    before, i = set(), 0
+    while i < len(args) and args[i] not in ("exec", "run"):  # not `exec web npm config`
+        before.add(args[i])
+        i += 1 + (args[i].startswith("-") and _takes_next(args[i], _REMOTE_OPTIONS["exec"]))
     if before & {"config", "convert"} and not before & _CONFIG_WITHOUT_VALUES:
         return True
     scripts = [_name_and_args(inner) for arg in args if "$" in arg for inner, _, _ in _commands(arg)]
@@ -847,7 +859,7 @@ def _hidden_code(name: str, args: list, operands: list) -> set:
     in_place = re.compile(rf"(?:-[{letters}]*i(?:[{letters}e]+$)?|--in-place=?)(.*)", re.DOTALL)
     copies = [match.group(1) for match in map(in_place.match, args[:files[0] if files else None]) if match]
     if code and copies and not any(_names_secret(args[i]) and not _names_secret(args[i] + suffix)
-                                   for i in files for suffix in copies if suffix):
+                                   for i in files for suffix in set(copies) if suffix):
         return set(range(len(args)))
     return set(code) if name == "sed" else set()
 
@@ -930,7 +942,8 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
     elif name in _COPIES or name in _CONTAINERS and args[:1] == ["cp"]:
         named = [i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-des\w*", arg, re.IGNORECASE)]
         if name == "git mv":
-            hidden.update(i for i in operands if _OTHER_TEMPLATE.fullmatch(args[i]))
+            folder = len(operands) > 2 or any(_FOLDER.fullmatch(args[i]) for i in operands[1:])
+            hidden.update(i for i in operands if folder or _MAY_BE_RENAMED.fullmatch(args[i]))
         if named or name in ("rsync", "scp") or not any(
                 re.match(r"-[a-zA-Z]*t|--t", arg) and not _PREFERENCE.fullmatch(arg) for arg in args):
             files = [i for i in operands if not (i and _PREFERENCE.fullmatch(args[i - 1]))]
@@ -968,12 +981,20 @@ def _all_shown(commands: tuple) -> list:
     for command, use, _ in commands:
         words = _shown(command, use, quiet, loads, prints)
         shown += words
-        if _name_and_args(command)[0] not in ("source", "."):  # these run the file
+        name, args = _name_and_args(command)
+        if name in _PRINTS_FILES and not (name in _GREPS and any(_NO_LINES.match(arg) for arg in args)):
             used.update(name for word in words for name in re.findall(r"\$\{?([A-Za-z_]\w*)", word))
     for command, _, _ in commands:
         if _name_and_args(command)[0] in _LISTS and used & _held_in(command):
-            shown += command.words
+            shown += _listed(command.words)
     return shown
+
+
+def _listed(words: list) -> list:
+    """The words of a list without what it leaves out: `! -name .env`, `-path ./.env -prune`, `':!.env'`."""
+    start = max((i for i, word in enumerate(words) if word == "-prune"), default=0)
+    return [word for i, word in enumerate(words) if i >= start and not word.startswith((":!", ":^", ":(exclude"))
+            and words[max(i - 2, 0)] not in ("!", "-not") and words[max(i - 1, 0)].lower() != "-exclude"]
 
 
 @functools.lru_cache(maxsize=None)  # one command can own thousands of substitutions

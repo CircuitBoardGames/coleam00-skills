@@ -1,5 +1,6 @@
 """hooks/pre_tool_use_secrets.py: everyday lines it refused, and ways an agent comes upon a secret without looking for
-one. Every command here is JSON on the hook's stdin; none is run. All fail on cdf332e but for those named __control."""
+one. Every command here is JSON on the hook's stdin; none is run. All fail on cdf332e but for those named __control,
+and those that say PASSES ON BASE, which fail on dc21f10, the first version of these rules."""
 import importlib.util
 import io
 import json
@@ -70,6 +71,7 @@ def test_a_grep_or_copy_that_shows_the_file_is_refused__control(code, command):
     "Get-ChildItem .env, .env.example",
     "Copy-Item .env.example .env -ErrorAction SilentlyContinue",
     "cp .env.example .env -Force -ea Stop",
+    "$files = Get-ChildItem -Exclude .env; gc $files; gc .env.example",
 ])
 def test_everyday_powershell_lines_are_allowed(code, command):
     assert code(command, "PowerShell") == 0
@@ -79,6 +81,7 @@ def test_everyday_powershell_lines_are_allowed(code, command):
     "Get-ChildItem .env | Get-Content; gc .env.example",
     "$f = Get-ChildItem .env; gc $f; gc .env.example",
     "$f = (Get-ChildItem .env).FullName; gc $f; gc .env.example",
+    "$f = (Get-ChildItem .env); gc $f; gc .env.example",
     "foreach ($f in Get-ChildItem .env) { gc $f }; gc .env.example",
     "Copy-Item .env x -ErrorAction Stop; gc x; gc .env.example",
 ])
@@ -126,7 +129,7 @@ def test_container_lines_that_print_the_values_are_refused__control(code, comman
     'ENV_FILE=$(find . -name .env | head -1); cat "$ENV_FILE"' + BESIDE,
     "files=$(git ls-files '.env*'); cat ${files}" + BESIDE,
     "f=$(find ~ -path '*/.kube/config'); cat $f",
-    "f=`ls .env`; cp $f x" + BESIDE,
+    "f=`ls .env`; head -5 $f" + BESIDE,
 ])
 def test_a_secret_under_another_name_is_refused(code, command):
     assert code(command) == 2
@@ -216,3 +219,74 @@ def test_a_powershell_link_to_a_secret_is_refused(code, command):
 ])
 def test_other_new_items_are_allowed__control(code, command):
     assert code(command + "; gc .env.example", "PowerShell") == 0
+
+
+@pytest.mark.parametrize("command", [
+    "KEY=$(ls ~/keys/*.pem | head -1); ssh -i $KEY host",
+    "PEM=$(ls certs/*.pem | head -1); openssl x509 -in $PEM -noout -enddate",
+    "CERT=$(realpath certs/ca.pem); curl --cacert $CERT https://localhost:8443/health",
+    "KEY=$(find . -name '*.key'); python3 tools/check.py $KEY",
+    "files=$(find . -type f -not -name '.env' -not -name '.env.example'); cat $files",
+    "files=$(find . -path ./.config/gh -prune -o -name '*.py' -print); head $files",
+    "files=$(git ls-files ':!:.env'); cat $files" + BESIDE,
+    "envs=$(ls -d services/*/.env); for e in $envs; do cp .env.example $e; done",
+    "envs=$(ls -d services/*/.env); for e in $envs; do docker compose --env-file $e up -d; done" + BESIDE,
+    "ENV=$(realpath .env); mv $ENV $ENV.bak && cp .env.example $ENV",
+    "ENV=$(realpath .env); grep -c PORT $ENV" + BESIDE,
+    "git mv .env.local.example .env.example",
+    "git mv .env.defaults .env.example",
+    "git mv .env.production deploy/ && git mv .env.example deploy/",
+    "git mv .env.production .env.example deploy",
+    "git mv server.pem certs/",
+    "cd certs && git mv ca.pem ca.crt",
+    "source .env; node <<EOF\nconsole.log('ok'); listen($PORT)\nEOF\n: .env.example",
+    "source .env; psql <<EOF\nraise notice 'print %', '$SCHEMA'\nEOF\n: .env.example",
+    "source .env; awk -F: '{print $1}' <<< \"$HOSTPORT\" | xargs ping" + BESIDE,
+    "source .env; grep -o , <<< \"$HOSTS\" | wc -l" + BESIDE,
+])
+def test_lists_renames_and_heredocs_that_print_no_secret_are_allowed(code, command):
+    """PASSES ON BASE: main has none of these rules; dc21f10 refused these."""
+    assert code(command) == 0
+
+
+@pytest.mark.parametrize("command", [
+    "files=$(find . -name '.env*' -not -name '.env.example'); cat $files",
+    "f=$(find . -path ./x -prune -o -name .env -print); head $f" + BESIDE,
+    "f=$(ls .env); grep -n KEY $f" + BESIDE,
+    "git mv .env.production .env.example",
+    "source .env; sed 's/a/b/' <<< \"$DATABASE_URL\"" + BESIDE,
+    "source .env; awk 1 <<< \"$DATABASE_URL\"" + BESIDE,
+])
+def test_lists_renames_and_here_strings_that_show_a_secret_are_refused(code, command):
+    assert code(command) == 2
+
+
+@pytest.mark.parametrize("command", [
+    "docker run --env-file .env app sh -c 'export 2>/dev/null'",
+    "docker compose --env-file .env run web sh -c 'export 2>&1'",
+    "docker compose --env-file .env --profile run config",
+])
+def test_an_env_file_that_is_printed_is_refused_in_these_spellings_too(code, command):
+    """PASSES ON BASE: main refused `export` and `config` anywhere; dc21f10 missed these."""
+    assert code(command + BESIDE) == 2
+
+
+@pytest.mark.parametrize("command", [
+    "rg -g '!.env' PORT .env.example",
+    "source .env; grep x <<< \"$URL\" > out.txt" + BESIDE,
+])
+def test_a_left_out_file_and_output_to_a_file_are_allowed__control(code, command):
+    assert code(command) == 0
+
+
+def test_many_suffixes_and_files_are_read_in_time():
+    """PASSES ON BASE: main does not look at the suffix; dc21f10 tried each one with each file."""
+    seen = []
+    args = ["-i.a"] * 300 + ["s/a/b/"] + [".env"] * 300
+    calls = guard._names_secret
+    guard._names_secret = lambda text: seen.append(text) or calls(text)
+    try:
+        assert guard._hidden_code("sed", args, list(range(300, 601))) == set(range(601))
+    finally:
+        guard._names_secret = calls
+    assert len(seen) <= 1200

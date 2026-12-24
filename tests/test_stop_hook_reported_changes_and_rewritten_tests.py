@@ -1,5 +1,6 @@
-"""hooks/stop_tests_must_pass.py: a change to a test that the user was told of does not block the red turns after it, and a
-test that the suite rewrites in the first red run is watched. All fail on cdf332e but for those named __control."""
+"""hooks/stop_tests_must_pass.py: a change to a test that the user was told of does not block the red turns after it,
+and a test that the suite rewrites in the first red run is watched, but no other output. All fail on cdf332e but for
+those named __control, and those that say PASSES ON BASE, which fail on dc21f10."""
 import importlib.util
 import io
 import json
@@ -105,3 +106,40 @@ def test_a_data_file_that_the_first_red_run_rewrites_stays_the_suites__control(s
     (project / "tests/data.json").unlink()
     (project / "code.txt").write_text("fixed")
     assert stop() == 0
+
+
+@pytest.mark.parametrize("name", ["cypress/videos/login.spec.js.mp4", "tests/foo.test.js.snap"])
+def test_output_named_after_a_test_does_not_block_a_turn(stop, project, name):
+    """PASSES ON BASE: main watches nothing that the first red run wrote; dc21f10 blocked every later turn."""
+    (project / name).parent.mkdir(parents=True, exist_ok=True)
+    write = f"import pathlib, time\npathlib.Path({name!r}).write_text(str(time.time_ns()))\n"
+    (project / "suite.py").write_text(write + SUITE)
+    assert [stop(), stop(again=True)] == [2, 0]
+    assert [stop(), stop(again=True)] == [2, 0]
+    (project / "code.txt").write_text("fixed")
+    assert stop() == 0
+
+
+def test_output_that_was_there_before_the_first_red_run_does_not_block_either(stop, project):
+    """The first run ends before it writes its video, so the snapshot holds the old one."""
+    (project / "a.spec.js.mp4").write_text("old")
+    assert stop() == 2
+    (project / "suite.py").write_text("import pathlib\npathlib.Path('a.spec.js.mp4').write_text('new video')")
+    assert stop() == 0
+
+
+@pytest.mark.parametrize("restored_after_the_red_stop", [False, True])
+def test_a_test_that_is_deleted_again_after_it_was_restored_blocks(stop, project, restored_after_the_red_stop):
+    """PASSES ON BASE: main blocks for a told change as well; dc21f10 let the second deletion pass unseen."""
+    test = project / "tests/test_foo.py"
+    assert stop() == 2
+    test.unlink()
+    assert [stop(again=True), stop(again=True)] == [2, 0]
+    if restored_after_the_red_stop:
+        assert stop() == 2
+    test.write_text("a")
+    if not restored_after_the_red_stop:
+        assert stop() == 2
+    assert stop(again=True) == 0
+    test.unlink()
+    assert [stop(), stop(again=True)] == [2, 2]

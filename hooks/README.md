@@ -201,9 +201,10 @@ These pass:
 
 - setting up and using an env file: `cp .env.example .env && sed -i "s/^PORT=.*/PORT=3001/" .env`, then
   `docker compose --env-file .env up` or `source .env && npm start`, also through `ssh host '...'` and `docker exec`,
-  but not beside a command that prints the values, such as `docker exec web env`, `docker compose config` (with `-q` or
-  `--services` it passes) or `docker inspect web`
-- keeping the old one under a name that is guarded as well: `mv .env .env.bak && cp .env.example .env`
+  but not beside a command that prints the values, such as `docker exec web env`, `docker inspect web` or
+  `docker compose --env-file .env config` (with `-q` or `--services` it passes)
+- keeping the old one under a name that is guarded as well: `mv .env .env.bak && cp .env.example .env`. A glob that does
+  not show the name, such as `cat *.bak`, then reads it unseen
 - asking without printing: `grep -q '^PORT=' .env`
 - pointing a tool at a login: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`, and a mount
   that keeps the name, `docker run -v ~/.kube/config:/root/.kube/config`
