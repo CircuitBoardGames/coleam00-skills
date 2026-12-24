@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
@@ -149,16 +150,24 @@ def cache_hook_env(root: Path) -> dict:
     return {**env, "CLAUDE_PROJECT_DIR": str(root)}
 
 
-def shown(command: str) -> str:
-    """A command as a person can check it: escape sequences and characters that look blank are spelled
-    out, so are runs of spaces, which would wrap into what looks like a line of its own, and the length
-    shows when the text was cut on its way to the reader."""
+def shown(command: str) -> list[str]:
+    """A command as a person can check it, in lines: first its length, which shows when the text was cut on
+    its way to the reader, then the text in short quoted pieces. Every piece starts with a bar, and is short
+    enough that an 80-column terminal does not wrap it: text that wraps can be padded until a part of it
+    looks like a line of this script. Escape sequences, characters that look blank and runs of spaces are
+    spelled out."""
     spelled = re.sub(" {3,}", lambda m: r"\x20" * len(m[0]), ascii(command))
-    return f"({len(command)} characters) {spelled}"
+    quote, text = spelled[0], spelled[1:-1]
+    pieces = textwrap.wrap(text, 60, drop_whitespace=False, break_on_hyphens=False)
+    return [f"({len(command)} characters)", *(f"    | {quote}{p}{quote}" for p in pieces)]
 
 
 def listed(commands: list[str]) -> list[str]:
-    return [f"[{n}/{len(commands)}] {shown(c)}" for n, c in enumerate(commands, 1)]
+    lines = []
+    for n, command in enumerate(commands, 1):
+        length, *pieces = shown(command)
+        lines += [f"[{n}/{len(commands)}] {length}", *pieces]
+    return lines
 
 
 def cache_hook_commands(root: Path, match: str) -> list[str]:
@@ -196,7 +205,7 @@ def snapshot_cache_hooks(root: Path, commands: list[str], outdir: Path) -> list[
                              capture_output=True, text=True, timeout=120)
         if out.returncode or not out.stdout.strip():
             raise RuntimeError(f"cache hook {n} gave no output (exit {out.returncode}; it was given "
-                               f"only {', '.join(sorted(env))}): {shown(command)}")
+                               f"only {', '.join(sorted(env))}): " + "\n".join(shown(command)))
         f = outdir / f"cache-hook-{n}.txt"
         f.write_text(out.stdout, encoding="utf-8")
         # The command beside its output, so --strip-cache can choose one page by its command.

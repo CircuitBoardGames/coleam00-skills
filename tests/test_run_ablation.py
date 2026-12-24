@@ -1,5 +1,6 @@
 """The fork's changes to ablate-ai-layer's runner: --no-hooks, --hooks-only and --variant-patch, and results kept out of
 `git status` through the repo-local exclude file instead of an edit to `.gitignore`."""
+import ast
 import json
 import os
 import shutil
@@ -437,12 +438,18 @@ def _strip_caches(tmp_path: Path, command: str, *extra: str, **env: str):
                           capture_output=True, text=True, env={**os.environ, **env})
 
 
+def _command_in(said: str) -> str:
+    """The one listed command, put together again from its quoted pieces."""
+    pieces = [l.strip()[2:] for l in said.splitlines() if l.strip().startswith("| ")]
+    return ast.literal_eval(pieces[0][0] + "".join(p[1:-1] for p in pieces) + pieces[0][0]) if pieces else ""
+
+
 def test_a_repos_cache_hook_does_not_run_without_the_flag(tmp_path):
     marker = tmp_path / "ran"
     command = f"echo PAGE | tee {marker} # cache-inject"
     out = _strip_caches(tmp_path, command)
     assert not marker.exists(), "the target repo's command ran without an opt-in"
-    assert out.returncode == 2 and command in out.stderr and "--run-cache-hooks" in out.stderr, out.stderr
+    assert out.returncode == 2 and command in _command_in(out.stderr) and "--run-cache-hooks" in out.stderr, out.stderr
     assert not (tmp_path / "out").exists()                       # it stopped before it wrote anything
 
 
@@ -453,7 +460,7 @@ def test_a_dry_run_shows_the_cache_hook_commands_and_runs_none(tmp_path, with_pa
     marker = tmp_path / "ran"
     command = f"echo PAGE | tee {marker} # cache-inject"
     out = _strip_caches(tmp_path, command, "--dry-run", *(["--variant-patch", str(patch)] if with_patch else []))
-    assert out.returncode == 0 and command in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 0 and command in _command_in(out.stdout), out.stdout + out.stderr
     assert not marker.exists()
 
 
@@ -464,16 +471,20 @@ def test_an_escape_sequence_cannot_hide_part_of_a_listed_command(tmp_path):
     assert out.returncode == 2 and not marker.exists()
     for said in (out.stdout, out.stderr):                       # the plan, and the refusal
         assert "\x1b" not in said and "\u2800" not in said, repr(said)
-        assert f"touch {marker}" in said and f"({len(command)} characters)" in said, repr(said)
+        assert f"touch {marker}" in _command_in(said) and f"({len(command)} characters)" in said, repr(said)
 
 
-def test_listed_commands_are_numbered_and_a_run_of_spaces_cannot_fake_a_line(tmp_path):
-    fake = "[2/2] (4 characters) 'true'"
-    command = "touch x # cache-inject" + " " * 200 + fake
+@pytest.mark.parametrize("pad", [" ", "-", ". ", " \u2800"], ids=["spaces", "dashes", "dots", "blanks"])
+def test_no_padding_makes_a_part_of_a_command_look_like_a_line_of_the_script(tmp_path, pad):
+    """Before the fix the command was one line, and the terminal's wrapping put the fake at the start of the next."""
+    fake = "[2/2] (4 characters)"
+    command = "touch x # cache-inject" + pad * 200 + fake
     out = _strip_caches(tmp_path, command)
     for said in (out.stdout, out.stderr):                       # the plan, and the refusal
-        assert f"[1/1] ({len(command)} characters)" in said, repr(said)
-        assert r"cache-inject\x20" in said and "   [2/2]" not in said, repr(said)
+        assert f"[1/1] ({len(command)} characters)\n" in said, repr(said)
+        assert _command_in(said) == command                     # nothing of it is lost
+        assert not [l for l in said.splitlines() if "[2/2]" in l and not l.strip().startswith("| '")], said
+        assert all(len(l) < 80 for l in said.splitlines() if l.strip().startswith("| '")), said
 
 
 def test_a_cache_hook_without_output_is_reported_with_its_command_and_its_variables(tmp_path):
@@ -482,7 +493,7 @@ def test_a_cache_hook_without_output_is_reported_with_its_command_and_its_variab
     assert "gave no output (exit 1; it was given only " in out.stderr
     names = out.stderr.split("given only ")[1].split("):")[0].split(", ")
     assert {"CLAUDE_PROJECT_DIR", "PATH"} <= set(names) and "MY_DEPLOY_LOGIN" not in names, names
-    assert r"(25 characters) 'false # \x1b[2K cache-inject'" in out.stderr and "\x1b" not in out.stderr
+    assert "(25 characters)\n    | " + r"'false # \x1b[2K cache-inject'" in out.stderr and "\x1b" not in out.stderr
 
 
 @pytest.mark.parametrize("settings, says", [
