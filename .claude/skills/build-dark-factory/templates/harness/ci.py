@@ -165,6 +165,9 @@ def optional_step(name: str, marker: str) -> bool:
 
 
 def main() -> int:
+    # A rung prints what the software under test wrote. One character that the console's code page
+    # lacks (cp1252 on Windows) must not end the gate before it names the rung.
+    sys.stdout.reconfigure(errors="backslashreplace")
     print(f"HARNESS_START mode={'quick' if QUICK else 'full'} driver={CONFIG.get('driver')}",
           flush=True)
 
@@ -216,8 +219,10 @@ def main() -> int:
     from appproc import AppDidNotStart, make_driver              # noqa: E402
     from e2e import run_e2e                                      # noqa: E402
 
+    rung = "app"
     try:
         with make_driver(CONFIG) as app:                         # prints APP_STARTED
+            rung = "e2e"        # it started; what fails from here on, the journey did
             wd = watchdog(int(CONFIG.get("e2e_timeout_s", 300)), "e2e", app)
             try:
                 steps = run_e2e(app)
@@ -226,8 +231,8 @@ def main() -> int:
             if steps is None:
                 return fail("e2e")
             print(f"E2E_PASSED steps={steps}", flush=True)
-    except AppDidNotStart as e:
-        return fail("app", str(e))
+    except (AppDidNotStart, subprocess.TimeoutExpired) as e:
+        return fail(rung, str(e))
 
     # --- 4. holdout ----------------------------------------------------------
     # NOT RUN FROM HERE, and not found from here either. This file is in the builder's tree

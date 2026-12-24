@@ -6,6 +6,7 @@ stopped answering. These start a real server on loopback; `boot_timeout_s` and t
 regression to a failure within seconds instead of a hang."""
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -132,3 +133,70 @@ def test_the_gate_names_the_rung_when_the_app_does_not_start(tmp_path):
     r = subprocess.run([sys.executable, "harness/ci.py"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: app\n"), r.stdout + r.stderr
     assert "the port is already taken" in r.stdout and "Traceback" not in r.stderr
+
+
+MISSING = "no-such-program-of-the-harness-tests"
+
+
+@pytest.mark.parametrize("cfg", [
+    {"driver": "http", "http": {"start": MISSING + " {port}"}},
+    {"driver": "cli", "cli": {"invoke": MISSING + " {args}"}},
+    {"driver": "library", "library": {"import_check": MISSING}},
+], ids=lambda c: c["driver"])
+def test_a_command_that_names_a_missing_program_is_an_app_that_did_not_start(tmp_path, reap, cfg):
+    """Before the fix: the raw FileNotFoundError from subprocess."""
+    with pytest.raises(appproc.AppDidNotStart, match=MISSING):
+        appproc.make_driver(cfg).__enter__()
+    assert not list(tmp_path.glob("app-*.log"))
+
+
+def test_a_smoke_call_that_times_out_is_an_app_that_did_not_start(tmp_path, monkeypatch):
+    """Before the fix: the raw TimeoutExpired. The driver's 60 s are cut to 1 s here."""
+    monkeypatch.setattr(appproc.CliApp.run, "__defaults__", ("", "", 1))
+    (tmp_path / "slow.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    app = appproc.CliApp({"cli": {"invoke": f"{sys.executable} {tmp_path / 'slow.py'} {{args}}"}})
+    with pytest.raises(appproc.AppDidNotStart, match="timed out after 1 seconds"):
+        app.__enter__()
+
+
+def _gate(tmp_path, config, e2e=None, **env):
+    shutil.copytree(HARNESS, tmp_path / "harness")
+    (tmp_path / "harness/harness.config.json").write_text(json.dumps(config), encoding="utf-8")
+    if e2e:
+        (tmp_path / "harness/e2e.py").write_text(e2e, encoding="utf-8")
+    return subprocess.run([sys.executable, "harness/ci.py"], cwd=tmp_path, capture_output=True, text=True,
+                          timeout=60, env={**os.environ, **env})
+
+
+@pytest.mark.parametrize("cfg", [
+    {"driver": "http", "http": {"start": MISSING + " {port}"}},
+    {"driver": "cli", "cli": {"invoke": MISSING + " {args}"}},
+], ids=lambda c: c["driver"])
+def test_the_gate_names_the_rung_when_the_configured_program_is_missing(tmp_path, cfg):
+    r = _gate(tmp_path, cfg)
+    assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: app\n"), r.stdout + r.stderr
+    assert MISSING in r.stdout and "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("body, says", [
+    ("    from appproc import AppDidNotStart\n    raise AppDidNotStart('the second instance')\n",
+     "the second instance"),
+    ("    app.run('slow.py', timeout=1)\n", "timed out after 1 seconds"),
+], ids=["second-instance", "slow-command"])
+def test_a_failure_inside_the_journey_is_named_e2e_and_not_app(tmp_path, body, says):
+    """Before the fix: `app` although APP_STARTED was printed, and a traceback for the command."""
+    (tmp_path / "slow.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    r = _gate(tmp_path, {"driver": "cli", "cli": {"invoke": f"{sys.executable} {{args}}"}},
+              e2e="def run_e2e(app):\n" + body)
+    assert "APP_STARTED" in r.stdout and says in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: e2e\n"), r.stdout + r.stderr
+
+
+def test_output_the_console_cannot_encode_does_not_hide_the_failed_rung(tmp_path):
+    """Before the fix: UnicodeEncodeError and no GATE_FAILED line, as on a Windows console."""
+    (tmp_path / "server.py").write_text(
+        "import sys\nsys.stdout.buffer.write('\\u2717 no port'.encode())\nsys.exit(1)\n", encoding="utf-8")
+    r = _gate(tmp_path, {"driver": "http", "http": {"start": f"{sys.executable} server.py"}},
+              PYTHONIOENCODING="cp1252")
+    assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: app\n"), r.stdout + r.stderr
+    assert r"\u2717 no port" in r.stdout

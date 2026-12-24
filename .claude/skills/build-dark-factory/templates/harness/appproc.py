@@ -103,6 +103,9 @@ class HttpApp:
         try:
             self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=fd,
                                          stderr=subprocess.STDOUT)
+        except OSError as e:
+            self.__exit__()
+            raise AppDidNotStart(f"cannot run http.start ({cmd}): {e}") from e
         except BaseException:
             self.__exit__()
             raise
@@ -210,7 +213,10 @@ class CliApp:
         invoke = self.cfg.get("invoke", "")
         if not invoke:
             raise AppDidNotStart("driver=cli but cli.invoke is empty in harness.config.json")
-        rc, out, err = self.run(self.cfg.get("smoke_args", "--help"))
+        try:
+            rc, out, err = self.run(self.cfg.get("smoke_args", "--help"))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise AppDidNotStart(f"cannot run cli.invoke ({invoke}): {e}") from e
         want = self.cfg.get("smoke_contains", "")
         if rc not in (0, 1) or (want and want not in (out + err)):
             raise AppDidNotStart(
@@ -248,8 +254,11 @@ class LibraryApp:
                 "command instead: driver=cli with invoke=\"python {args}\"")
         check = self.cfg.get("import_check", "")
         if check:
-            p = subprocess.run(_argv(check), cwd=ROOT, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=60)
+            try:
+                p = subprocess.run(_argv(check), cwd=ROOT, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=60)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise AppDidNotStart(f"cannot run library.import_check ({check}): {e}") from e
             if p.returncode != 0:
                 raise AppDidNotStart(
                     f"the library does not import:\n{(p.stdout + p.stderr)[-1000:]}")
