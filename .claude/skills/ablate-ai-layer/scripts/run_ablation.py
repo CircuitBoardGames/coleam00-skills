@@ -36,6 +36,7 @@ import sys
 import tempfile
 import textwrap
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -449,12 +450,14 @@ def leaves_out_mcp_json(no_hooks: bool, hooks_only: str | None, strip_surfaces: 
 def patched_paths(root: Path, patch: Path) -> set[str]:
     """Every path a patch names. --numstat gives a rename or copy by its new name only, and reversed
     by its old one; -z leaves the names unquoted. Neither call applies anything. Whitespace is no
-    reason to refuse here: reversed, a patch that removes trailing blanks adds them."""
-    names: set[str] = set()
-    for direction in ([], ["-R"]):
-        out = git(["apply", *direction, "--whitespace=nowarn", "--numstat", "-z", str(patch)], root)
-        names |= {line.split("\t", 2)[2] for line in out.split("\0") if line}
-    return names
+    reason to refuse here: reversed, a patch that removes trailing blanks adds them. The source of a copy
+    does not change, so it is taken off the reversed list, once for each copy."""
+    new, old = ([line.split("\t", 2)[2] for line in git(
+        ["apply", *direction, "--whitespace=nowarn", "--numstat", "-z", str(patch)], root).split("\0") if line]
+        for direction in ([], ["-R"]))
+    copied = re.findall(r"^similarity index \d+%\ncopy from (.*)\ncopy to ",
+                        patch.read_text(encoding="utf-8", errors="replace"), re.M)
+    return {*new, *(Counter(old) - Counter(copied))}
 
 
 def touched(root: Path, name: str, patched: set[str]) -> str | None:

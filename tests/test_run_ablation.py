@@ -934,6 +934,19 @@ def test_a_file_name_from_the_repo_cannot_hide_or_fake_a_line(tmp_path, place, e
     assert "\x1b" not in said and "\n  ok  fake" not in said and "Traceback" not in said, repr(said)
 
 
+def test_a_patch_names_the_source_of_a_copy_only_when_it_changes_it_too(tmp_path):
+    """Before the fix a patch that only copied a settings file was refused, as if it changed that file."""
+    root = _repo(tmp_path)
+    (root / "a.txt").write_text("one\n")
+    head = "diff --git a/a.txt b/{0}\nsimilarity index 100%\n{1} from a.txt\n{1} to {0}\n"
+    edit = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
+    copy, patch, named = head.format("b.txt", "copy"), tmp_path / "copy.patch", []
+    for text in (copy, copy + edit, copy + head.format("c.txt", "rename")):
+        patch.write_text(text)
+        named.append(ra.patched_paths(root, patch))
+    assert named == [{"b.txt"}, {"a.txt", "b.txt"}, {"a.txt", "b.txt", "c.txt"}]
+
+
 def test_an_unrelated_hook_that_is_not_text_does_not_refuse_the_run(tmp_path):
     root = _repo(tmp_path)
     (root / ".claude").mkdir()
