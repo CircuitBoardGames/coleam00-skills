@@ -356,7 +356,8 @@ does not take it back.
   not name one as a cache. A pnpm store or uv cache is refused when a file in it is, by a hard link, also one of
   the commands pnpm installed for you, a module of the Python that runs the factory, or a file the runner starts,
   such as the agent: use one of its own (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache
-  are not looked at: the modules an agent loads beside itself, uv's tools, your other virtual environments.
+  are not looked at: the modules an agent loads beside itself, a plain file on your PATH that shares its content
+  with a cache (`gh`, for example), uv's tools, your other virtual environments.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The
