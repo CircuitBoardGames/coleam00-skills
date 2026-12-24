@@ -854,7 +854,7 @@ case "$WORKFLOW" in
     # that adds `*.key filter=git-crypt` and a key in one lap, for example. .gitattributes is a protected file.
     python factory/guard.py --base "$BASE" --head "$BRANCH" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
-           escalate "protected-path guard failed on the fix (FACTORY_RULES.md 6.1) - it is in the local branch $BRANCH and was not pushed"; }
+           escalate "factory/guard.py refused the fix: a protected file, a size cap, or it could not check. The log says which. The fix is in the local branch $BRANCH and was not pushed"; }
     if [ "$GH" -eq 1 ]; then
       # From the root checkout: nothing that uses your credentials starts in a node's tree.
       git push -q origin "$BRANCH" || escalate "could not push the fix"

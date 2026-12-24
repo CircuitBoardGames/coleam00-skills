@@ -251,5 +251,5 @@ def test_a_fix_that_adds_a_filter_and_a_file_for_it_is_not_pushed(quick):  # noq
     evil = "open('.gitattributes', 'w').write('*.key filter=git-crypt\\n')\nopen('a.key', 'w').write('MADE-UP')\n"
     rc, out, _ = quick.does("bash", "factory/run-workflow.sh", "fix-pr", "gh:pr:7", NODE_EVIL=evil)
     assert "NODE_OK fix" in out and "a.key" not in quick.files(), out
-    assert rc == 3 and "protected-path guard failed on the fix" in out, out
+    assert rc == 3 and "factory/guard.py refused the fix" in out, out
     assert quick.labels_now() == ["factory:needs-human"] and not list((quick.root / ".worktrees").glob("*")), out
