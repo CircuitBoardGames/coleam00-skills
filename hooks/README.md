@@ -116,9 +116,10 @@ tests: the first is not reported again, the second is shown to you as a message.
 
 What counts as a changed test: a file under `TEST_GLOBS` that was there when the suite first failed and is now
 different or gone. Two things do not count. A file that the suite itself writes or removes while the hook runs it, such
-as `tests/report.xml`, unless it is named like a test (`test_*.py`, `*.spec.*`, ...). And a change you were already
-told of, as long as the file stays the same: you may have asked for it. So the hook does not catch an agent that lets
-the suite rewrite its own fixtures or `conftest.py`, and it tells you of a changed test once, not on every turn.
+as `tests/report.xml`, unless it is named like a test (`test_*.py`, `*.spec.*`, `*_test.go`, ...). And a change you were
+already told of, as long as the file stays the same, whether the suite is red or green: you may have asked for it. So
+the hook does not catch an agent that lets the suite rewrite its own fixtures or `conftest.py`, and it tells you of a
+changed test once, not on every turn.
 
 **6. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
 because of your shell profile works when you test by hand and fails when the hook runs it. And if your profile
@@ -181,8 +182,9 @@ but not the *environment* is mostly theatre when the same values are sitting rig
 It splits a shell line into its commands and reads each one with the quoting resolved, so `cd x && env | sort`,
 `"$(env)"`, `rm -r -f` and `cat .env .env.example` are caught, while `env FOO=1 npm test` and
 `rm -r a && cp -f b c` pass. It still only reads the text. It does not follow variables, aliases or functions
-(`f=.env; cat $f`), and it does not know every route: a bare `set`, PowerShell's `env:` drive, and commands whose
-job is to print a login, such as `gh auth token` or `kubectl config view --raw`, all pass.
+(`f=.env; cat $f`), except a variable that holds the output of `ls` or `find` (`f=$(ls .env); cat $f`), and it does not
+know every route: a bare `set`, PowerShell's `env:` drive, and commands whose job is to print a login, such as
+`gh auth token` or `kubectl config view --raw`, all pass.
 
 The text of a heredoc is checked as commands only if a shell gets it in the same line (`bash <<EOF`,
 `cat <<EOF | sh`, `ssh host <<EOF`). Written to a file it is text, also by `ssh host 'cat > Dockerfile'`, so a
@@ -193,17 +195,23 @@ command that does not also name `.env.example`.
 
 In a command that names `.env.example` too, and for the tool logins (`~/.kube/config`, `~/.docker/config.json`, ...),
 the guard asks whether a command could show the file. It knows a fixed list of those that cannot, and refuses the rest.
+Mounts are the exception: one that keeps the name passes, and a read inside the container is seen only if the command
+names the file. So `docker run -v ~/.kube/config:/root/.kube/config alpine tar c /root` passes.
 These pass:
 
 - setting up and using an env file: `cp .env.example .env && sed -i "s/^PORT=.*/PORT=3001/" .env`, then
   `docker compose --env-file .env up` or `source .env && npm start`, also through `ssh host '...'` and `docker exec`,
-  but not beside a command that prints the values, such as `docker exec web env` or `docker inspect web`
+  but not beside a command that prints the values, such as `docker exec web env`, `docker compose config` (with `-q` or
+  `--services` it passes) or `docker inspect web`
+- keeping the old one under a name that is guarded as well: `mv .env .env.bak && cp .env.example .env`
+- asking without printing: `grep -q '^PORT=' .env`
 - pointing a tool at a login: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`, and a mount
   that keeps the name, `docker run -v ~/.kube/config:/root/.kube/config`
 - naming a file: `ls`, `find -name`, `git ls-files`, `git grep '.kube/config'`, a commit message
 
 These are refused although they may be harmless, so run them yourself or without the name: copying a login
-(`cp ~/.kube/config x`), a mount under another name, `sed -i` with more than `s`, `d`, `a`, `i` and `c`, code in a string
+(`cp ~/.kube/config x`), a mount under another name, `git mv .env app.cfg`, `sed -i` with more than `s`, `d`, `a`, `i`
+and `c` or with a suffix that hides the name (`sed -ibak`, not `sed -i.bak`), `git status -v .env`, code in a string
 (`python -c "...'.env'..."`), `export $(cat .env)`, comparing `.env` with its template, and a tool the list does not have.
 
 What it deliberately does not cover is the two-step route: nothing stops the agent writing a script that reads

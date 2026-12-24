@@ -82,10 +82,12 @@ _POINTS_AT_FILE = re.compile(
     r"(?:KUBECONFIG|AWS_CONFIG_FILE|NPM_CONFIG_USERCONFIG|CLOUDSDK_CONFIG|DOCKER_CONFIG|GH_CONFIG_DIR)=(?=.)"
     r"|--(?:kubeconfig|userconfig|config-file|env-file|exclude)(?:=|$)"
 )
-# With `--env-file`, a command in a container or a subcommand that prints what was loaded.
+# With `--env-file`, a command in a container that prints what was loaded. `export A=1` does not.
 _PRINTS_ENV_FILE = re.compile(
     r"(?:^|[\s;&|(]|--entrypoint=|/bin/)"
-    r"(?:env|export|declare|compgen|config|convert|set(?=\s*(?:$|[;&|)])))(?:$|[\s;&|)])")
+    r"(?:env|export(?=[ \t]*(?:$|[\n;&|)>]|-p))|declare|compgen|set(?=\s*(?:$|[;&|)])))(?:$|[\s;&|)])")
+# `docker compose config` prints it too, but not with one of these.
+_CONFIG_WITHOUT_VALUES = {"-q", "--quiet", "--services", "--images", "--profiles", "--volumes"}
 # What picks it from `docker inspect`: `{{json .}}`, `jq .`, `grep -i env`, not `{{.State.Status}}`.
 _PICKS_ENV = re.compile(r"env|\.Config(?!\.)|json\s+\.\s*\}|^[][.\d]*$", re.IGNORECASE)
 
@@ -139,20 +141,36 @@ _SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "su")
 _NAMES_ONLY = (
     "echo", "printf", "test", "[", "[[", "ls", "stat", "du", "wc", "basename", "dirname", "realpath", "touch", "mkdir",
     "truncate", "chmod", "chown", "chgrp", "rm", "tee", "true", ":", "done", "fi", "code", "cursor", "nano", "open",
-    "git rm", "git mv", "git check-ignore", "git ls-files", "git status", "git reset", "git update-index",
+    "git rm", "git check-ignore", "git ls-files", "git status", "git reset", "git update-index",
     "direnv allow", "notify-send", "find",
     "write-host", "write-output", "test-path", "set-content", "add-content", "out-file", "new-item", "remove-item",
+    "get-childitem", "gci", "dir",
 )
-# Except with these options: `find -exec cat {} +`, `wc --files0-from=.env`.
-_RUNS_OR_READS = re.compile(r"-(?:exec|ok|fprint)|--?files0-from|--pathspec-from")
+# Except with these options: `find -exec cat {} +`, `wc --files0-from=.env`, which may be shortened.
+_RUNS_OR_READS = re.compile(r"-(?:exec|ok|fprint)|--?files|--pathspec-f")
+_SHOWS_A_DIFF = {"git status": re.compile(r"-\w*v|--verb"), "git reset": re.compile(r"-\w*p|--patc")}
+# Of those, the ones that print file names. After `f=$(ls .env)`, `cat $f` shows the file.
+_LISTS = ("ls", "find", "git ls-files", "realpath", "get-childitem", "gci", "dir")
 _PRINTS_NOTHING = ("test", "[", "[[", "test-path")
 # These put a name where the commands after them find it: `cd ~/.config/gh`, `for f in .env`.
 _HOLDS_A_NAME = ("cd", "for")
 # Commands to which their input is only text, neither file names nor code.
 _FILTERS = ("cat", "head", "tail", "sort", "uniq", "wc", "tr", "cut")
 # Commands whose last argument is written, not read.
-_COPIES = ("cp", "mv", "ln", "install", "rsync", "scp", "copy", "copy-item", "move-item")
+_COPIES = ("cp", "mv", "ln", "install", "rsync", "scp", "copy", "copy-item", "move-item", "git mv")
+# Of those, the ones that stay on this machine. Under another secret name a file is still guarded: `mv .env .env.bak`.
+_LOCAL_COPIES = ("cp", "mv", "ln", "copy", "copy-item", "move-item", "git mv")
+_OTHER_TEMPLATE = re.compile(r"(?:.*/)?\.env\.(?:sample|template|dist)")  # `git mv .env.sample .env.example`
+_PREFERENCE = re.compile(r"-(?:(?:error|warning)action|[ew]a)", re.IGNORECASE)  # PowerShell: `-ErrorAction Stop`
 _GREPS = ("grep", "egrep", "fgrep", "git grep", "rg")
+# Their options that take a value, as in _WRAPPERS.
+_GREP_OPTIONS = {
+    "grep": ("ABCDdefm after-context before-context context binary-files devices directories exclude exclude-dir "
+             "exclude-from file group-separator include label max-count max-depth regexp threads").split(" "),
+    "rg": ("ABCEMTdefgjmrt after-context before-context context color colors encoding engine file glob iglob "
+           "max-columns max-count max-depth max-filesize regexp replace sort sortr threads type type-add "
+           "type-not").split(" "),
+}
 # Commands that take a message, and the options it follows.
 _MESSAGE = re.compile(r"-[a-z]*m|--message(?=$|=)")
 _MESSAGES = {
@@ -171,7 +189,8 @@ _EDITS = {
 _PERL_CODE = re.compile(r"@|\?\??\{|\$(?!(?:\d|\{\d\})(?![\[{-])|[/|)]|$)")
 # A file that `source` loads. Anything else it prints line by line, as commands it cannot find.
 _ENV_FILE = re.compile(r"(?:.*/)?\.env(?:\.\w+)*")
-_VARIABLE = re.compile(r"\$\{?[A-Za-z_]")
+_VARIABLE = re.compile(r"\$(?:\{!?)?[A-Za-z_]")
+_PRINT_CALL = re.compile(r"\b(?:printf?|puts|console\.log)\b")
 
 BLOCKED_ENV_MESSAGE = (
     "BLOCKED: access to secrets is not allowed.\n"
@@ -523,7 +542,7 @@ class _Shell:
             text = "\n".join(body)
             if stop == word:  # not quoted, so the shell expands it
                 text = _Shell(text, self)._expand("", line, command)
-            command.texts.append(_Word(text))
+            command.texts.append(_Word(text, bare=stop == word))
 
 
 def _base(word: str) -> str:
@@ -573,7 +592,8 @@ def _name_and_args(command: _Command) -> tuple:
 
 
 def _only_names(name: str, args: list) -> bool:
-    return name in _NAMES_ONLY and not any(_RUNS_OR_READS.match(arg) for arg in args)
+    shows = _SHOWS_A_DIFF.get(name, _RUNS_OR_READS)
+    return name in _NAMES_ONLY and not any(_RUNS_OR_READS.match(arg) or shows.match(arg) for arg in args)
 
 
 def _remote(name: str, args: list):
@@ -610,6 +630,13 @@ def _script_at(name: str, args: list):
         code = code or bool(re.fullmatch(r"-[^\Wc]*c\w*", args[i]))
         i += 2 if re.fullmatch(r"[-+]\w*[oO]|--rcfile|--init-file", args[i]) else 1
     return None
+
+
+def _scripts_of_script(name: str, args: list) -> list:
+    """Indexes of what a shell script gets with a `-c` of its own, most likely to run it: `bash run.sh -c 'cp a b'`."""
+    if name not in _SHELLS or not args or args[0].startswith("-"):
+        return []
+    return [i + 1 for i, arg in enumerate(args[:-1]) if arg == "-c"] if _script_at(name, args) is None else []
 
 
 def _may_start_shell(script: str) -> bool:
@@ -710,6 +737,8 @@ def _commands(text: str, powershell: bool = False) -> tuple:
                 found.append((command, use, elsewhere))
                 todo += [(script, then, max(elsewhere, remote))
                          for script, then, remote in _scripts(command, use, after)]
+                name, args = _name_and_args(command)
+                todo += [(args[i], after, 2) for i in _scripts_of_script(name, args)]
                 after = use
     return tuple(found)
 
@@ -733,6 +762,12 @@ def _keeps_names(command: _Command) -> bool:
     return (not name or name in _HOLDS_A_NAME or _only_names(name, args)) and not command.reads
 
 
+def _prints_in_code(text: str) -> bool:
+    """True if a line of a program prints a variable that the shell has filled in: `print("$DATABASE_URL")`."""
+    calls = ((_PRINT_CALL.search(line), line) for line in text.split("\n"))
+    return any(call and _VARIABLE.search(line, call.end()) for call, line in calls)
+
+
 def _prints_variables(command: _Command) -> bool:
     """True if a command would show a variable that `source .env` has set."""
     name, args = _name_and_args(command)
@@ -740,10 +775,17 @@ def _prints_variables(command: _Command) -> bool:
         return not args or not all(re.fullmatch(r"[-+][aefmuo]+|allexport|errexit|nounset|pipefail", a) for a in args)
     if name in ("declare", "typeset", "readonly", "local", "compgen"):
         return True
-    if name in _SHELLS and any(re.fullmatch(r"-[^\Wxv]*[xv]\w*", arg) for arg in args):
+    if name in _SHELLS and (any(re.fullmatch(r"-[^\Wxv]*[xv]\w*", arg) for arg in args) or any(
+            arg in ("xtrace", "verbose", "--xtrace", "--verbose") for arg in args[:_script_at(name, args) or 0])):
         return True
+    if not command.writes and not command.line.owner:  # its output is seen
+        if any(text.bare and _prints_in_code(text) for text in command.texts):  # `python3 - <<EOF`
+            return True
+        if name in _GREPS and not _grep_options(name, args)[0] or name in ("sed", "awk"):
+            return any(map(_VARIABLE.search, command.texts))
     texts = [*args, *command.texts]
-    return (_only_names(name, args) or name in _FILTERS) and any(map(_VARIABLE.search, texts))
+    return ((_only_names(name, args) or name in _FILTERS) and name not in _PRINTS_NOTHING
+            and any(map(_VARIABLE.search, texts)))
 
 
 def _prints_env_file(command: _Command) -> bool:
@@ -758,6 +800,9 @@ def _prints_env_file(command: _Command) -> bool:
         return not command.writes and (not picks or any(map(_PICKS_ENV.search, picks)))
     if not any(arg.startswith("--env-file") for arg in args):
         return False
+    before = set(itertools.takewhile(lambda arg: arg not in ("exec", "run"), args))  # not `exec web npm config`
+    if before & {"config", "convert"} and not before & _CONFIG_WITHOUT_VALUES:
+        return True
     scripts = [_name_and_args(inner) for arg in args if "$" in arg for inner, _, _ in _commands(arg)]
     return bool(_PRINTS_ENV_FILE.search(" ".join(args))) or any(
         inner in ("echo", "printf") and re.search(r"\$\{?[A-Z]", " ".join(words)) for inner, words in scripts)
@@ -779,7 +824,7 @@ def _values(args: list, letters: str, long: str) -> tuple:
 def _hidden_code(name: str, args: list, operands: list) -> set:
     """Indexes in the arguments of sed or perl that cannot show a file: the code, and the
     files too if they are edited in place."""
-    refused, letters = (r"-[a-z0-9]*f|--file|--$", "nErsuz") if name == "sed" else (r"-\w*[fA-Z]|--", "0-9lnp")
+    refused, letters = (r"-[a-z0-9]*f|--file|--d|--$", "nErsuz") if name == "sed" else (r"-\w*[fA-Z]|--", "0-9lnp")
     if any(re.match(refused, arg) for arg in args):
         return set()
     files = [i for i in operands if args[i]]  # `sed -i ''` on macOS
@@ -798,9 +843,39 @@ def _hidden_code(name: str, args: list, operands: list) -> set:
                 return set()
             at = edit.end()
     # Only before the first file: after it, `-i` is a file name to the sed of macOS.
-    if code and any(re.match(rf"-[{letters}]*i|--in-place", arg) for arg in args[:files[0] if files else None]):
+    # What follows the i names a copy: `.env.bak` is guarded, `.envbak` is not. `-iE` and `-ie` are meant as options.
+    in_place = re.compile(rf"(?:-[{letters}]*i(?:[{letters}e]+$)?|--in-place=?)(.*)", re.DOTALL)
+    copies = [match.group(1) for match in map(in_place.match, args[:files[0] if files else None]) if match]
+    if code and copies and not any(_names_secret(args[i]) and not _names_secret(args[i] + suffix)
+                                   for i in files for suffix in copies if suffix):
         return set(range(len(args)))
     return set(code) if name == "sed" else set()
+
+
+def _grep_options(name: str, args: list) -> tuple:
+    """(True if a grep prints nothing, as with -q; indexes of the values of its options)."""
+    options = _GREP_OPTIONS["rg" if name == "rg" else "grep"]
+    quiet, values, i = False, set(), 0
+    while i < len(args) and args[i] != "--":
+        if args[i].startswith("-"):
+            quiet = quiet or bool(re.fullmatch(rf"-[^\Wq{options[0]}]*q\w*|--quiet|--silent", args[i]))
+            if _takes_next(args[i], options):
+                i += 1
+                values.add(i)
+        i += 1
+    return quiet, values
+
+
+def _hidden_in_grep(name: str, args: list, operands: list) -> set:
+    """Indexes in the arguments of a grep that show no file: the patterns, `-g '!.env'`, and with -q every file."""
+    quiet, values = _grep_options(name, args)
+    if quiet:
+        return set(operands)
+    # In rg, -r and -E take a value.
+    patterns, _ = _values(args, "abchilnoqsvwxzFGHILPUV" + "rRE" * (name != "rg"), "reg(?:exp|ex|e)?")
+    if not patterns and not any(re.match(r"-[a-zA-Z]*f|--file", arg) for arg in args):
+        patterns = [i for i in operands if i not in values][:1]
+    return {*patterns, *(i for i, arg in enumerate(args) if re.match(r"(?:-g|--i?glob=)?!", arg))}
 
 
 def _is_mount(option: str, value: str) -> bool:
@@ -810,6 +885,16 @@ def _is_mount(option: str, value: str) -> bool:
         return False
     secret = [_names_secret(part) for part in re.split(r"[:,]", value) if len(part) > 1]
     return sum(secret) > 1 or "mount" not in option and secret[:1] != [True]
+
+
+def _link_targets(args: list) -> set:
+    """Indexes of the secret that PowerShell's New-Item gives another name, by a link to it."""
+    kind = re.compile(r"(?:-\w+:)?(?:symboliclink|hardlink|junction)", re.IGNORECASE)
+    secrets = {i for i, arg in enumerate(args) if _names_secret(arg)}
+    if len(secrets) != 1 or not any(map(kind.fullmatch, args)):
+        return set()  # `-Path app/.env -Target .env` keeps the name
+    return {i for i in secrets if re.match(r"-(?:ta|va)\w*:", args[i], re.I)
+            or i and re.fullmatch(r"-(?:ta|va)\w*", args[i - 1], re.I)}
 
 
 def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False,
@@ -836,20 +921,25 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
     if (name == "eval" or name in _PRINTS_NOTHING or name in _HOLDS_A_NAME and quiet
             or _only_names(name, args) and use == _DATA or name == "npm" and args[:2] == ["pkg", "set"]):
         hidden.update(range(len(args)))
+        if name == "new-item":
+            hidden -= _link_targets(args)
     elif name in ("source", ".") and loads and args and _ENV_FILE.fullmatch(args[0]):
         hidden.add(0)
     elif name in _SHELLS:  # the script is read on its own
-        hidden.add(_script_at(name, args))
+        hidden.update((_script_at(name, args), *_scripts_of_script(name, args)))
     elif name in _COPIES or name in _CONTAINERS and args[:1] == ["cp"]:
         named = [i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-des\w*", arg, re.IGNORECASE)]
-        if named or name in ("rsync", "scp") or not any(re.match(r"-[a-zA-Z]*t|--t", arg) for arg in args):
-            hidden.update(named or operands[1:][-1:])
+        if name == "git mv":
+            hidden.update(i for i in operands if _OTHER_TEMPLATE.fullmatch(args[i]))
+        if named or name in ("rsync", "scp") or not any(
+                re.match(r"-[a-zA-Z]*t|--t", arg) and not _PREFERENCE.fullmatch(arg) for arg in args):
+            files = [i for i in operands if not (i and _PREFERENCE.fullmatch(args[i - 1]))]
+            target = named or files[1:][-1:]
+            hidden.update(target)
+            if name in _LOCAL_COPIES and any(_names_secret(args[i]) for i in target if i < len(args)):
+                hidden.update(operands)
     elif name in _GREPS:
-        # In rg, -r and -E take a value.
-        patterns, _ = _values(args, "abchilnoqsvwxzFGHILPUV" + "rRE" * (name != "rg"), "reg(?:exp|ex|e)?")
-        if not patterns and not any(re.match(r"-[a-zA-Z]*f|--file", arg) for arg in args):
-            patterns = operands[:1]
-        hidden.update(patterns)
+        hidden.update(_hidden_in_grep(name, args, operands))
     elif name in _EDITS:
         hidden.update(_hidden_code(name, args, operands))
     elif name == "curl":
@@ -874,7 +964,33 @@ def _all_shown(commands: tuple) -> list:
     loads = not any(_prints_variables(command) for command, _, _ in commands)
     prints = (any(_prints_env_file(command) for command, _, _ in commands)
               or _dumps_environment([(command, use, away == 2) for command, use, away in commands]))
-    return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads, prints)]
+    shown, used = [], set()
+    for command, use, _ in commands:
+        words = _shown(command, use, quiet, loads, prints)
+        shown += words
+        if _name_and_args(command)[0] not in ("source", "."):  # these run the file
+            used.update(name for word in words for name in re.findall(r"\$\{?([A-Za-z_]\w*)", word))
+    for command, _, _ in commands:
+        if _name_and_args(command)[0] in _LISTS and used & _held_in(command):
+            shown += command.words
+    return shown
+
+
+@functools.lru_cache(maxsize=None)  # one command can own thousands of substitutions
+def _assigned(command: _Command) -> frozenset:
+    """Variables that a command sets to the output of another: `f=$()`, or `f=` for `$f = ...` in PowerShell."""
+    found = (re.match(r"([A-Za-z_]\w*)\+?=(?:$|.*\$\(\))", word, re.DOTALL) for word in command.words)
+    return frozenset(match.group(1) for match in found if match)
+
+
+def _held_in(command: _Command) -> frozenset:
+    """Variables that hold what a command prints: `f=$(ls .env | head -1)`, or `$f = ls .env` in PowerShell."""
+    line = command.line
+    if _name_and_args(line[-1])[0] == "wc":
+        return frozenset()
+    if line.owner:
+        return _assigned(line.owner)
+    return _assigned(command) | (_assigned(line.parent[0]) if line.parent else frozenset())
 
 
 def _names_secret(text: str) -> bool:
