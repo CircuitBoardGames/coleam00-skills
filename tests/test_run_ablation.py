@@ -772,6 +772,22 @@ def test_a_patch_to_settings_that_both_arms_lose_is_refused_before_a_session_sta
     assert out.returncode == 2 and f"The variant patch touches {name}, which" in out.stderr, out.stdout + out.stderr
 
 
+@pytest.mark.parametrize("text, name", [(DROP_SETTINGS, ".claude/settings.json"),
+                                        (NEW_LOCAL, ".claude/settings.local.json")], ids=["shared", "local"])
+def test_a_patch_to_settings_that_hooks_only_does_not_load_is_refused(tmp_path, text, name):
+    """Before the fix two arms were paid for that both ran the hooks of the --hooks-only file, unpatched."""
+    patch = tmp_path / "settings.patch"
+    patch.write_text(text)
+    flags = [*_hooks_only(tmp_path), "--variant-patch", str(patch)]
+    out = _mcp_cli(tmp_path, *flags)
+    assert not (tmp_path / "sessions").exists() and not (tmp_path / "out").exists()
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert f"The variant patch touches {name}, which these flags do not load in either arm" in out.stderr, out.stderr
+    (tmp_path / "2").mkdir()                                      # control: --runner ignores --hooks-only
+    out = _mcp_cli(tmp_path / "2", *flags, "--runner", "true", "--dry-run")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("link, extra", [
     (".mcp.json", ["--no-hooks"]), (".claude/settings.json", PLUGIN), (".claude/settings.local.json", PLUGIN)])
 def test_a_patch_to_the_file_behind_a_link_is_refused_too(tmp_path, link, extra):

@@ -701,13 +701,15 @@ def main() -> int:
             print(f"The variant patch does not apply to {root}: {printable(check.stderr.strip())}",
                   file=sys.stderr)
             return 2
-        lost = {".mcp.json": "leave out of"} if no_mcp else {}
+        lost = {".mcp.json": "leave out of both arms"} if no_mcp else {}
         if rewrites_settings(strip_surfaces, args.stripped_plugin):
-            lost.update(dict.fromkeys(SETTINGS_FILES, "replace in"))
+            lost.update(dict.fromkeys(SETTINGS_FILES, "replace in both arms"))
+        elif hooks_only and not args.runner:   # both arms get the hooks of that one file, read outside their trees
+            lost.update(dict.fromkeys(SETTINGS_FILES, "do not load in either arm"))
         patched = patched_paths(root, patch) if lost else set()
-        for name, verb in lost.items():
+        for name, fate in lost.items():
             if where := touched(root, name, patched):
-                print(f"The variant patch touches {printable(where)}, which these flags {verb} both arms, so it "
+                print(f"The variant patch touches {printable(where)}, which these flags {fate}, so it "
                       "cannot be tested. Take that file out of the patch.", file=sys.stderr)
                 return 2
     elif not targets and not strip_surfaces:
