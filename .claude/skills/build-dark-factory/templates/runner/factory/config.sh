@@ -280,7 +280,8 @@ FACTORY_GATE_NETWORK="${FACTORY_GATE_NETWORK:-0}"
 # Config files that must be git-ignored before any node that can commit runs. An empty
 # `git check-ignore` result means your next run publishes your key. No node can read them either, by
 # shell or by file tool. Paths from the top of the repository: a key in apps/web/.env or .env.local
-# is protected once it is named here.
+# is protected once it is named here. The pre-flight lists files that look like one and are not named, as
+# SECRETS_READABLE in the log of every lap. It goes by their names, so it does not find them all.
 FACTORY_SECRET_FILES="${FACTORY_SECRET_FILES:-.env secrets.json credentials.json}"
 
 # --- EXPORT, or half of the above is decoration -----------------------------------

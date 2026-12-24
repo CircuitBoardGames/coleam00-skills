@@ -22,7 +22,8 @@ re-deriving what a cheap one could have handed it.
 
 ## Read
 
-- `git ls-files`, `git log -10 --oneline`, `git status`
+- `git ls-files`, `git log -10 --oneline`. Not `git status`: nothing has changed yet in this worktree, and
+  it may list the sandbox's own empty placeholders, such as `.bashrc`, as new files
 - `MISSION.md`, `CLAUDE.md`, `README.md`
 - `<THE-CORE-MODULE>` in full - the bottom of your dependency graph, the thing
   everything else reads

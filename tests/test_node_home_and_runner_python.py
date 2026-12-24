@@ -317,7 +317,8 @@ def _include(r):
 
 @needs_bwrap
 @pytest.mark.parametrize("arrange, says", [
-    ({"PATH": "@/w/bin:$"}, "the PATH entry"), ({"PATH": "@:$"}, "the PATH entry"),
+    ({"PATH": "@/w/bin:$"}, "the PATH entry"), ({"PATH": "@/w:$"}, "the PATH entry"),
+    ({"PATH": "@:$"}, None),                # a node can write below that directory, and no command into it
     (_through_the_grant, "the command"),
     ({"PYTHONPATH": "@/w/lib"}, "the PYTHONPATH entry"), ({"PYTHONPATH": "@"}, "the PYTHONPATH entry"),
     ({"LD_LIBRARY_PATH": "/opt/lib:@/w"}, "the LD_LIBRARY_PATH entry"), ({"PYTHONUSERBASE": "@/w"}, "the PYTHONUSERBASE entry"),

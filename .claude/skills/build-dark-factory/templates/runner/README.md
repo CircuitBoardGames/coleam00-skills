@@ -307,7 +307,8 @@ does not take it back.
   list, or run the factory as a user whose home holds only the factory.
 - **Outside the home a node reads what you can read**: `/etc`, other disks, another user's open
   files, a credential kept elsewhere. In the repository it reads `.git/config`, so keep no token in a
-  remote's URL, and whatever git ignores, except the files `FACTORY_SECRET_FILES` names: add yours.
+  remote's URL, and whatever git ignores, except the files `FACTORY_SECRET_FILES` names: add yours. The pre-flight
+  logs what looks like one and is not named, by file name only, as `SECRETS_READABLE`.
 - **Your home under a second name is not recognised**: a bind mount, or a snapshot of the disk it is
   on, shows a node the credentials and the holdout in it. Links are followed, mounts are not.
 - **An agent wrapper must not use `npx`**: it starts in the worktree, and `npx claude` prefers a
@@ -336,7 +337,7 @@ does not take it back.
   cache that holds one of the places where tools put commands in a home (`COMMANDS` in `isolation.py`), or
   what a line about `PATH` in your shells' startup files names, or a file those load. A directory of
   commands that is on `PATH` only by way of a variable, or in another program's settings, is not found: do
-  not name one as a cache.
+  not name one as a cache. A pnpm store is refused when pnpm has linked commands to it: use one of its own.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The

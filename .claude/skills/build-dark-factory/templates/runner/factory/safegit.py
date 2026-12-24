@@ -102,7 +102,8 @@ def _where(cwd) -> tuple[Path, Path]:
 
 
 def _config(top: Path, common: Path) -> list[tuple[str, str]]:
-    """Every setting in force, in order. Refuses one that comes from a file in the repository."""
+    """Every setting in force, in order. Refuses one that comes from a file in the repository, or that would once
+    a merge has brought the file: git says nothing of an include that finds none."""
     fields = _raw(top, "config", "--list", "--show-origin", "-z").split("\0")
     trees = None
     out = []
@@ -111,16 +112,20 @@ def _config(top: Path, common: Path) -> list[tuple[str, str]]:
         out.append((key, value))
         if not origin.startswith("file:"):
             continue
-        path = os.path.realpath(top / origin[5:])
-        if within(path, common):
-            continue
-        trees = trees or [ROOT, top, *(Path(os.path.realpath(line[9:])) for line in
-                          _raw(top, "worktree", "list", "--porcelain").splitlines()
-                          if line.startswith("worktree "))]
-        if any(within(path, t) for t in trees):
-            raise Refused(f"git's configuration includes {path}, which is inside the repository, "
-                          f"so a merged change could make the runner's git run a program. Copy "
-                          f"those settings into .git/config and remove the include")
+        file = os.path.realpath(top / origin[5:])
+        paths = [file]
+        if key == "include.path" or key.startswith("includeif.") and key.endswith(".path"):
+            paths.append(os.path.realpath(os.path.join(top, os.path.dirname(origin[5:]), os.path.expanduser(value))))
+        for path in paths:
+            if within(path, common):
+                continue
+            trees = trees or [ROOT, top, *(Path(os.path.realpath(line[9:])) for line in
+                              _raw(top, "worktree", "list", "--porcelain").splitlines()
+                              if line.startswith("worktree "))]
+            if any(within(path, t) for t in trees):
+                raise Refused(f"git's configuration includes {path}, which is inside the repository, "
+                              f"so a merged change could make the runner's git run a program. Copy "
+                              f"those settings into .git/config and remove the include")
     return out
 
 

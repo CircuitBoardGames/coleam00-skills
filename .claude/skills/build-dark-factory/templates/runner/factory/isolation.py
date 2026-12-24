@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import errno
+import fnmatch
 import glob
 import json
 import os
@@ -200,9 +201,10 @@ def runs_outside() -> list[tuple[str, str, bool]]:
     """(what, path, is all below it loaded too?) of all that runs or is loaded outside a jail."""
     out = [("the repository", str(ROOT), True), ("its git directory", str(safegit._where(ROOT)[1]), True)]
     path = safe_path().split(os.pathsep)
-    for name, entries in (("PATH", path), *((n, os.environ.get(n, "").split(os.pathsep)) for n in (
-            "PYTHONPATH", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX"))):
-        out += [(f"the {name} entry", p, True) for p in entries if os.path.isabs(p)]
+    # Of a PATH entry only what is directly in it is a command. pnpm keeps its store beside its commands.
+    out += [("the PATH entry", p, False) for p in path if p]
+    for name in ("PYTHONPATH", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX"):
+        out += [(f"the {name} entry", p, True) for p in os.environ.get(name, "").split(os.pathsep) if os.path.isabs(p)]
     for d in dict.fromkeys(path):            # a command there may be a link to anywhere
         with contextlib.suppress(OSError), os.scandir(d) as found:
             out += [("the command", e.path, False) for e in found if e.is_symlink()]
@@ -210,7 +212,8 @@ def runs_outside() -> list[tuple[str, str, bool]]:
                                             *sys.path) if os.path.isabs(p)]
     out.append(("the Python that runs the factory,", sys.executable, False))
 
-    said = [os.environ.get(n, "") for n in ("FACTORY_RUNNER", "FACTORY_NOTIFY_CMD", "FACTORY_HEALTH_CMD")]
+    said = [os.environ.get(n, "") for n in ("FACTORY_RUNNER", "FACTORY_NOTIFY_CMD", "FACTORY_HEALTH_CMD",
+                                            "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS")]
     agent = agent_path()
     if agent:
         out.append(("the agent", agent, False))
@@ -229,11 +232,34 @@ def runs_outside() -> list[tuple[str, str, bool]]:
     return out + other_shells()
 
 
+def pnpm_command_in(store: str) -> str | None:
+    """A file of a command that pnpm installed for you, when `store` is a pnpm store and the two may be one file.
+    pnpm makes hard links where it can, so who writes the store in place writes the command, wherever that is."""
+    if not (glob.glob(os.path.join(glob.escape(store), "files")) or glob.glob(os.path.join(glob.escape(store), "v*/files"))):
+        return None
+    top = os.path.expanduser("~")
+    for home_ in dict.fromkeys([*safe_path().split(os.pathsep), f"{top}/.local/share/pnpm", f"{top}/Library/pnpm"]):
+        for d in ("global", "nodejs", ".tools"):
+            for at, _, files in os.walk(os.path.join(home_, d)):
+                for f in files:
+                    with contextlib.suppress(OSError):
+                        st = os.lstat(os.path.join(at, f))
+                        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1 and st.st_dev == os.stat(store).st_dev:
+                            return os.path.join(at, f)
+    return None
+
+
 def check_nothing_that_runs_is_writable() -> None:
     """A node that can write `python` where the runner looks for it IS the runner: outside every
     wall, with your rights. So nothing that runs out there may lie where a node can write."""
     grants = [(p, os.path.realpath(p)) for p in listed("FACTORY_SANDBOX_WRITE")]
     free = [(p, os.path.realpath(p)) for p in always_writable()]
+    for p, w in grants:
+        command = pnpm_command_in(w)
+        if command:
+            raise Refused(f"FACTORY_SANDBOX_WRITE names {p}, a pnpm store, and pnpm has hard links to its store in "
+                          f"the commands it installed for you, such as {command}, so a node could replace what the "
+                          f"runner runs. Give the factory a store of its own (pnpm's `store-dir`)")
     for what, path, below in runs_outside():
         names, real = steps(path), os.path.realpath(path)
         for p, w in grants:
@@ -249,6 +275,29 @@ def check_nothing_that_runs_is_writable() -> None:
 
 
 # ------------------------------------------------------------------------------ check
+# What a secret is usually called. For a line in the log and for nothing else: no name proves one.
+SECRET_NAMES = """
+    .env .env.* *.env .envrc .netrc .npmrc .pypirc secret.* secrets.* *credentials*.json service-account*.json
+    *.pem *.key *.p12 *.pfx *.jks *.keystore id_rsa id_dsa id_ecdsa id_ed25519 *.tfvars *.tfstate
+""".split()
+NO_SECRET = ("*.example", "*.sample", "*.template", "*.dist", "*.defaults")
+VENDORED = {"node_modules", "site-packages", "dist-packages", "vendor"}     # test keys and CA bundles
+
+
+def readable_secrets() -> list[str]:
+    """What looks like a secret in the root checkout, and no node is kept from. Files that git does not track:
+    a tracked one is in the history, and FACTORY_SECRET_FILES cannot take that back."""
+    named = secret_files(ROOT)
+    found = []
+    for name in filter(None, git_or_refuse("ls-files", "-z", "--others").split("\0")):
+        base = os.path.basename(name).lower()
+        if (any(fnmatch.fnmatchcase(base, pat) for pat in SECRET_NAMES)
+                and not any(fnmatch.fnmatchcase(base, pat) for pat in NO_SECRET)
+                and not VENDORED & set(name.split("/")) and not any(within(ROOT / name, s) for s in named)):
+            found.append(name)
+    return sorted(found)
+
+
 def scenario_files(h: Path) -> list[Path]:
     # appproc.py is the driver, copied from harness/ on purpose. It asserts nothing.
     return [p for p in sorted(h.rglob("*"))
@@ -430,6 +479,11 @@ def check(base: str | None) -> None:
     check_agent()
 
     print(f"HOLDOUT_LOCATION_OK {h}{'' if files else ' (no scenarios there yet)'}")
+    bare = readable_secrets()
+    if bare:
+        print(f"SECRETS_READABLE {len(bare)} file(s) in this checkout look like secrets, and every node can read them: "
+              f"{' '.join(ascii(n)[1:-1] for n in bare[:10])}{' ...' if len(bare) > 10 else ''}. Name each in "
+              f"FACTORY_SECRET_FILES in factory/config.sh, and in .gitignore, or keep it outside the repository")
     if versions:
         print(f"HOLDOUT_HISTORY {versions} version(s) of files under {LEGACY}/ are in this "
               f"repository's git history, and every node can read them. "
