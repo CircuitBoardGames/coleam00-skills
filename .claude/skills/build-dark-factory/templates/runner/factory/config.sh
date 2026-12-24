@@ -107,6 +107,11 @@ FACTORY_AUTONOMY="${FACTORY_AUTONOMY:-0}"
 FACTORY_MAX_PARALLEL="${FACTORY_MAX_PARALLEL:-1}"
 FACTORY_MAX_FIX_ATTEMPTS="${FACTORY_MAX_FIX_ATTEMPTS:-2}"
 
+# How many PRs may wait for you before no new issue is started. At level 1 that is every open PR, at level 2
+# every one that passed; from level 3 on none waits, and this does nothing. Laps that run already still open
+# theirs, so with FACTORY_MAX_PARALLEL above 1 there can be a few more. 0 disables it.
+FACTORY_MAX_OPEN_PRS="${FACTORY_MAX_OPEN_PRS:-3}"
+
 # How long a dispatch lock may outlive the run that took it. Both were already read by
 # factory/orchestrator.sh and neither was written down here, so the only way to discover
 # the knobs that decide when a wedged factory unwedges itself was to read the dispatcher.
@@ -314,6 +319,7 @@ export FACTORY_AGENT \
        FACTORY_LOCK_STALE_MINUTES \
        FACTORY_MAX_BUDGET_USD \
        FACTORY_MAX_FIX_ATTEMPTS \
+       FACTORY_MAX_OPEN_PRS \
        FACTORY_MAX_PARALLEL \
        FACTORY_MERGE_WAIT_SECONDS \
        FACTORY_MODEL_CHEAP \

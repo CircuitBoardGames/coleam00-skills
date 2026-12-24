@@ -158,3 +158,19 @@ def test_a_binary_file_that_becomes_a_link_is_listed(branch):  # noqa: F811
         (branch.root / "tool.bin").symlink_to("some/target")            # the same blob, in another mode
     rc, out = branch.guard(link)
     assert "binary  tool.bin  11 bytes" in out, out
+
+
+# ------------------------------------------------------------------ how many PRs may wait
+@pytest.mark.parametrize("dial, state", [("1", "open"), ("2", "passed")])
+@pytest.mark.parametrize("n, limit, starts", [(2, None, True), (3, None, False), (4, None, False), (3, "4", True), (1, "1", False),
+                                              (3, "x", False), (4, "0", True)],
+                         ids=["below", "at-3", "above", "set-to-4", "set-to-1", "a-word-is-3", "0-is-no-limit"])
+def test_new_work_stops_while_too_many_prs_wait(held, dial, state, n, limit, starts):  # noqa: F811
+    """The cases that start work PASS ON BASE."""
+    for i in range(n):
+        held.record(state, issue=f"issues/001{i}-x.md", pr=f".factory/prs/001{i}-x.md")
+    held.write("runner.sh", "exit 0\n")
+    rc, out = held.sh("bash", "factory/orchestrator.sh", FACTORY_AUTONOMY=dial, FACTORY_RUNNER="./runner.sh",
+                      **({"FACTORY_MAX_OPEN_PRS": limit} if limit else {}))
+    assert rc == 0 and ("DISPATCH implement-issue" in out) is starts, out
+    assert out.count("PRs wait for you") == (not starts), out

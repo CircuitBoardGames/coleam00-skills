@@ -135,7 +135,10 @@ shared state.
 
 **Priority order: fix, validate, implement, triage.** Finish in-flight work before
 starting new work. Reversed, the factory triages forever while its own PRs rot and
-throughput looks busy while going to zero.
+throughput looks busy while going to zero. One exception: a PR that waits for *you*, at level 1 an open one
+and at level 2 one that passed, does not stop new work until `FACTORY_MAX_OPEN_PRS` of them wait (3 unless you
+set it). Then the log says so, and no new issue starts until you merge or close one. All of them are cut from
+the same main, so the first merges can leave the others behind.
 
 **Each node gets a fresh session.** Not a performance choice. A node that inherits the
 previous node's context inherits its reasoning, and the entire holdout argument rests on

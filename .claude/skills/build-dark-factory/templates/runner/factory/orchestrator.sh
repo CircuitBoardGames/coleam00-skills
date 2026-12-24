@@ -38,6 +38,8 @@ command -v factory_notify >/dev/null 2>&1 || factory_notify() {
 
 STOP_FILE="$FACTORY_STOP_FILE"
 MAX_PARALLEL="$FACTORY_MAX_PARALLEL"
+MAX_OPEN_PRS="${FACTORY_MAX_OPEN_PRS:-3}"
+case "$MAX_OPEN_PRS" in *[!0-9]*) MAX_OPEN_PRS=3 ;; esac      # a word would be an error below, and so no limit
 AUTONOMY="$FACTORY_AUTONOMY"
 RUNNER="${FACTORY_RUNNER:-factory/run-workflow.sh}"
 LOCKDIR=".factory/locks-runtime"
@@ -357,6 +359,16 @@ EXCLUDE=""
 SLOTS=$((MAX_PARALLEL - IN_FLIGHT))
 [ "$SLOTS" -lt 1 ] && SLOTS=1
 
+# PRs that wait for a human do not stop new work, up to a limit. Each new one is cut from the same main and
+# costs a lap, and the first merges leave the others behind. `next` names every PR before it names new work, so
+# all of them have been counted by then.
+WAITING=0
+too_many_wait() {
+  WAITING=$((WAITING + 1))
+  [ "$MAX_OPEN_PRS" -gt 0 ] && [ "$WAITING" -ge "$MAX_OPEN_PRS" ] || return 1
+  log "HOLD new work - $WAITING PRs wait for you, and FACTORY_MAX_OPEN_PRS is $MAX_OPEN_PRS. Merge or close one."
+}
+
 while [ "$SLOTS" -gt 0 ]; do
   FREE=$SLOTS
   SLOTS=$((SLOTS - 1))
@@ -427,6 +439,7 @@ while [ "$SLOTS" -gt 0 ]; do
     if [ "$AUTONOMY" -lt 2 ]; then
       log "HOLD validate-pr $TARGET - requires AUTONOMY>=2, currently $AUTONOMY"
       # As for a merge below: it waits for a human, and level 1 is there to open PRs meanwhile.
+      if too_many_wait; then break; fi
       EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
       SLOTS=$FREE
       continue
@@ -439,6 +452,7 @@ while [ "$SLOTS" -gt 0 ]; do
       log "HOLD merge $TARGET - requires AUTONOMY>=3, currently $AUTONOMY."
       log "The PR passed every gate and is waiting for a human. This is level 2 working."
       # It waits for as long as the human takes, so it must not hold up the rest of the queue.
+      if too_many_wait; then break; fi
       EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
       SLOTS=$FREE
       continue
