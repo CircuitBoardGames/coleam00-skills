@@ -187,6 +187,13 @@ on_unguarded_error() {  # on_unguarded_error <rc> <line> <command>
 }
 trap 'on_unguarded_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
+# Why guard.py refused, for whoever is told: the first three files and their reasons, or the cap. It prints names as
+# plain ASCII, one to a line.
+guard_said() {          # guard_said <file with what it printed>
+  sed -n -e '/^PROTECTED_VIOLATION=/,/^Auto-reject/s/^  //p' -e '/^S[A-Z]*_VIOLATION:/p' -e '/^GUARD_ERROR:/p' "$1" \
+    | cut -c1-300 | sed -n '1,3p' | tr '\n' ' ' || true
+}
+
 # --- identifiers -------------------------------------------------------------
 # ISSUE_NUM keys the worktree path. Windows MAX_PATH is 260 characters and this repo
 # already sits deep under a temp directory; the validator's path is 9 characters longer
@@ -544,9 +551,9 @@ case "$WORKFLOW" in
     # Node 4: validate. NOT a model. Guard first -- a change that touched a protected
     # file has already invalidated everything downstream of it.
     log "NODE validate (no model)"
-    python factory/guard.py --base "$BASE" --head "$BRANCH" \
+    python factory/guard.py --base "$BASE" --head "$BRANCH" | tee "$RUNDIR/guard.log" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
-           escalate "protected-path guard failed (FACTORY_RULES.md 6.1) - auto-reject, no fix attempt"; }
+           escalate "protected-path guard failed (FACTORY_RULES.md 6.1) - auto-reject, no fix attempt: $(guard_said "$RUNDIR/guard.log")"; }
 
     # In the jail, because the tests it runs are the node's. The holdout runs after it. Both on
     # a copy that is deleted when they end, so nothing they write is in $WT for the judge.
@@ -780,7 +787,7 @@ case "$WORKFLOW" in
            # into an exit 1 with no escalation and no notification, on the one path whose
            # entire job is to stop a branch from rewriting its own enforcement code.
            python factory/state.py set "$TARGET" state=rejected || true
-           escalate "protected-path guard failed on the branch under review"; }
+           escalate "protected-path guard failed on the branch under review: $(guard_said "$RUNDIR/gate.log")"; }
 
     python factory/isolation.py gate "$WT" -- $FACTORY_VALIDATE_CMD >> "$RUNDIR/gate.log" 2>&1 || log "GATE_RED"
 
@@ -852,9 +859,9 @@ case "$WORKFLOW" in
     git -C "$WT" commit -q -m "fix: address validator findings (attempt $((ATTEMPTS + 1))) (#$ISSUE_NUM)"
     # Before the push, as in implement-issue. The next validation refuses it too, but then it is on origin: a node
     # that adds `*.key filter=git-crypt` and a key in one lap, for example. .gitattributes is a protected file.
-    python factory/guard.py --base "$BASE" --head "$BRANCH" \
+    python factory/guard.py --base "$BASE" --head "$BRANCH" | tee "$RUNDIR/guard.log" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
-           escalate "factory/guard.py refused the fix: a protected file, a size cap, or it could not check. The log says which. The fix is in the local branch $BRANCH and was not pushed"; }
+           escalate "factory/guard.py refused the fix: $(guard_said "$RUNDIR/guard.log") The fix is in the local branch $BRANCH and was not pushed"; }
     if [ "$GH" -eq 1 ]; then
       # From the root checkout: nothing that uses your credentials starts in a node's tree.
       git push -q origin "$BRANCH" || escalate "could not push the fix"

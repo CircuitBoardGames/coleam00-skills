@@ -213,6 +213,14 @@ it is about to be judged against.
 **The guard runs from the root checkout, not from inside the worktree.** Run it in the
 worktree and a PR supplies the code that judges it.
 
+**A branch does not bring the factory's own state.** That is everything in `.factory/`, `.worktrees/` and `builds/`, the
+factory's logs, the files that `FACTORY_STOP_FILE` and `FACTORY_E2E_FLOOR_FILE` name and, on the file backend, `issues/*.md`.
+A PR whose commits add, change or delete one of these, or put a link in its place, is refused like one that touches a protected
+file: it ends at `needs-human`, on GitHub closed as well, and the message names the file. If you meant it, merge it by hand.
+What main has in git already, such as PR records you committed, refuses no PR, and neither does what the runner writes in
+the root checkout. One exception: a branch may write down an open decision in `.factory/decisions.md`. What stands under
+`Answered` there is yours.
+
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
 

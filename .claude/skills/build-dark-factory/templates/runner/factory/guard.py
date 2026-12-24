@@ -18,9 +18,11 @@ same class of mistake as counting a skipped check as a passed one.
 from __future__ import annotations
 import fnmatch
 import os
+import re
 import sys
 
 import safegit
+import state
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -74,6 +76,21 @@ PROTECTED += [
     # "Dockerfile", "docker-compose*.yml",
     # "app/auth/*",
 ]
+
+# WHAT THE FACTORY ITSELF KNOWS, as files of the root checkout: who is in the queue, what was validated, what holds a
+# merge, the stop button, its worktrees, builds and logs. A merged branch could write there what it likes: a record of a
+# PR that nobody opened, one that nothing can parse and that ends every tick, or, in place of a directory, a link to
+# nowhere. In lower case, and matched so, because on a Mac `.Factory` is the same directory.
+#
+# Not in PROTECTED, because the factory writes these in the root checkout all the time: only what the BRANCH committed
+# is looked at, against main. So records that are in git already refuse nobody.
+OWN_STATE = [".factory/*", ".worktrees/*", "builds/*", "factory-*.log", "factory.log"]
+# The queue, where it is files. On GitHub `issues` is a directory like any other.
+OWN_STATE_FILES = ["issues", "issues/*.md", "issues/*.md/*"]
+# Settings that name one more such file.
+OWN_STATE_SETTINGS = ["FACTORY_STOP_FILE", "FACTORY_E2E_FLOOR_FILE"]
+# FACTORY_RULES.md 7.4 has the nodes write down an open decision here. The answers are a human's.
+DECISIONS = ".factory/decisions.md"
 
 # Optional: a whole file category banned by extension rather than by intent, for the
 # case where a mission says "no imported assets" or "no vendored binaries". Checked by
@@ -162,6 +179,36 @@ def matches(path: str, patterns: list[str]) -> bool:
     p = path.replace("\\", "/")
     return any(fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(os.path.basename(p), pat)
                for pat in patterns)
+
+
+def answers(blob: str) -> list[str] | None:
+    """The lines under each `Answered` heading of a decisions file, or None when it cannot be read."""
+    rc, text = git("cat-file", "blob", blob) if blob.strip("0") else (0, "")
+    out, depth = [], 0
+    for line in text.splitlines():
+        heading = re.match(r" {0,3}(#+)(.*)", line)
+        if heading and (not depth or len(heading[1]) <= depth):
+            depth = len(heading[1]) if re.search(r"\banswered\b", heading[2], re.I) else 0
+        if depth and line.strip():
+            out.append(line.rstrip())
+    return None if rc else out
+
+
+def own_state(path: str, meta: list[str], files: bool) -> bool:
+    """Is this change of the branch one to what the factory itself knows? `meta` is git's: modes, blobs, status."""
+    p = path.replace("\\", "/").lower()
+    named = [os.path.relpath(os.path.join(ROOT, v), ROOT).lower()
+             for v in (os.environ.get(n) for n in OWN_STATE_SETTINGS) if v]
+    # `x` itself is a link or a file in place of the directory `x/`.
+    if any(f"{n}/".startswith(f"{p}/") for n in named) or any(
+            fnmatch.fnmatchcase(p, pat) or f"{p}/*" == pat for pat in OWN_STATE + OWN_STATE_FILES * files):
+        if p.startswith(".factory/runs/"):
+            return False                      # tripwire.py refuses these, and says why
+        if path == DECISIONS and "120000" not in meta[1]:
+            was, now = answers(meta[2]), answers(meta[3])
+            return was is None or was != now
+        return True
+    return False
 
 
 def main() -> int:
@@ -272,12 +319,15 @@ def main() -> int:
 
     print(f"GUARD_START range={rng} files={len(changed)} lines={lines} binary={binary}")
 
+    files = state.backend() != "github"
     violations: list[tuple[str, str]] = []
     for f in changed:
         if f in gitlinks:
             violations.append((f, "a pointer to another git repository, not a file"))
         elif matches(f, PROTECTED):
             violations.append((f, "protected file (FACTORY_RULES.md 5)"))
+        elif f in entries and own_state(f, entries[f], files):
+            violations.append((f, "the factory's own state, which no branch may bring or change (see OWN_STATE)"))
         elif matches(f, BINARY_ASSETS):
             violations.append((f, "banned file category (see BINARY_ASSETS)"))
         elif f in unreadable:

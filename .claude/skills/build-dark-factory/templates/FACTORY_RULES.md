@@ -115,6 +115,8 @@ Rejected outright with no fix attempt; the PR closes and the issue escalates.
 **Infrastructure:** `Dockerfile*`, `docker-compose*.yml`, `deploy/**`, `infra/**`,
   `*.service`, `*.timer`, `<platform config>`
 **The gate:** `harness/**` - it decides what counts as working. New coverage goes in the normal tests
+**The factory's own state:** `.factory/**`, `.worktrees/**`, `builds/**` and, where issues are files, `issues/*.md`. A new
+  entry under `Open` in `.factory/decisions.md` is allowed (§7.4), an answer is not
 **Agent settings:** `.claude/settings*.json` - they can loosen the sandbox every node runs in
 **Secrets and auth:** `.env*`, `<agent/tool config holding a token>`, `secrets.*`,
   `credentials.*`, `<the auth module>`

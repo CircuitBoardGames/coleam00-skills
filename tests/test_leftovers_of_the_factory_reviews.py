@@ -81,9 +81,8 @@ def test_a_branch_does_not_stop_the_queue_by_a_file_name(held, name, there):  # 
     assert _state(held) == "state: needs-human" and "git --literal-pathspecs" not in out and not held.merged(), out
 
 
-@pytest.mark.parametrize("name", ["*", ".factory/prs/*"])
-def test_a_star_in_a_file_name_is_no_pattern(held, name):  # noqa: F811
-    _brings(held, name)
+def test_a_star_in_a_file_name_is_no_pattern(held):  # noqa: F811
+    _brings(held, "*")
     held.write("notes.txt", "a person's\n")
     out = _tick(held)
     assert _state(held) == "state: merged" and (held.root / "notes.txt").read_text() == "a person's\n", out

@@ -1,0 +1,130 @@
+"""build-dark-factory: nothing in a branch is the factory's own state, and no branch stops the queue for the others.
+
+Ticket CircuitBoardGames/coleam00-skills#95. On the file backend the PR records and the issues are files of the
+checkout, and a merged branch could bring or change them: a PR that nobody opened, an issue that nobody accepted. The
+same goes for the stop button, the holds as a link to nowhere, the worktrees and the builds. And the judge read the
+issue in the branch's own tree, not the one that was filed."""
+import pytest
+from test_a_hold_outlives_the_tick import PR, held  # noqa: F401
+from test_holdout_isolation import AGENT, _bwrap, _git, needs_bwrap, repo  # noqa: F401
+from test_one_merge_at_a_time import _state
+
+pytestmark = needs_bwrap
+
+
+def _guard(r, change, **env):
+    """What the root checkout's guard says of a branch that commits `change`, ignored files and all."""
+    _git(r.root, "checkout", "-q", "-b", "work")
+    change()
+    r.commit("work", "-f")
+    _git(r.root, "checkout", "-q", "main")
+    return r.sh("python", "factory/guard.py", "--base", "main", "--head", "work", **env)
+
+
+def _put(r, name, text="x\n"):
+    (r.root / name).parent.mkdir(parents=True, exist_ok=True)
+    (r.root / name).write_text(text)
+
+
+@pytest.mark.parametrize("name", [
+    ".factory/prs/0009-made-up.md", ".factory/prs/*", ".Factory/prs/0009-made-up.md", ".factory/STOP", ".factory/needs-human.md",
+    ".factory/findings/gh-pr-4.json", ".factory/.gitignore", "issues/0009-made-up.md", "issues/0001-widget.md",
+    "issues/0009.md/x", ".worktrees/i1/x", "builds/CURRENT", "factory-triage-issues-0002-widget-md.log"])
+def test_a_branch_does_not_bring_the_factorys_own_state(repo, name):  # noqa: F811
+    rc, out = _guard(repo, lambda: _put(repo, name))
+    assert rc == 1 and f"  {name}: the factory's own state" in out, out
+
+
+@pytest.mark.parametrize("name", [".factory", ".factory/holds", ".factory/validated", ".factory/runs", ".worktrees", "builds"])
+def test_a_link_in_place_of_a_directory_of_the_factory_is_refused(repo, name):  # noqa: F811
+    """With .factory/holds a link to nowhere, no hold is found, and every held PR merges."""
+    def link():
+        (repo.root / name).parent.mkdir(exist_ok=True)
+        (repo.root / name).symlink_to("nowhere")
+    rc, out = _guard(repo, link)
+    assert rc == 1 and f"  {name}: the factory's own state" in out, out
+
+
+def test_a_stop_file_with_another_name_is_the_factorys_too(repo):  # noqa: F811
+    rc, out = _guard(repo, lambda: _put(repo, "ops/HALT"), FACTORY_STOP_FILE="ops/HALT")
+    assert rc == 1 and "  ops/HALT: the factory's own state" in out, out
+
+
+DECISIONS = "# Open decisions\n\n## Open\n\n- **D1** - a price?\n\n## Answered\n\n- **D0** - 1.5\n"
+
+
+@pytest.mark.parametrize("was, now", [
+    (DECISIONS, DECISIONS + "- **D1** - 99\n"), (DECISIONS, DECISIONS.replace("1.5", "2")), (DECISIONS, "# Open decisions\n"),
+    (None, DECISIONS)], ids=["answers", "changes", "drops", "brings"])
+def test_a_branch_answers_no_decision(repo, was, now):  # noqa: F811
+    if was:
+        _put(repo, ".factory/decisions.md", was)
+        repo.commit("decisions", "-f")
+    rc, out = _guard(repo, lambda: _put(repo, ".factory/decisions.md", now))
+    assert rc == 1 and "  .factory/decisions.md: the factory's own state" in out, out
+
+
+def test_a_branch_may_write_down_an_open_decision__control(repo):  # noqa: F811
+    """PASSES ON BASE: FACTORY_RULES.md 7.4 tells the nodes to, so the factory itself writes this into a branch."""
+    _put(repo, ".factory/decisions.md", DECISIONS)
+    repo.commit("decisions", "-f")
+    new = DECISIONS.replace("\n## Answered", "- **D2** - a rate?\n\n## Answered")
+    rc, out = _guard(repo, lambda: _put(repo, ".factory/decisions.md", new))
+    assert rc == 0 and "PROTECTED_OK" in out, out
+
+
+@pytest.mark.parametrize("name, env", [
+    ("issues/views.md", {"FACTORY_BACKEND": "github"}), ("issues/0001/screen.txt", {}), ("src/issues/list.md", {}),
+    ("docs/factory.log.md", {}), ("src/builds/x.py", {})])
+def test_ordinary_files_with_such_names_pass__control(repo, name, env):  # noqa: F811
+    """PASSES ON BASE: on GitHub the issues are not files, and `issues` is a directory like any other."""
+    rc, out = _guard(repo, lambda: _put(repo, name), **env)
+    assert rc == 0 and "PROTECTED_OK" in out, out
+
+
+def test_records_that_are_in_git_already_refuse_no_pr__control(repo):  # noqa: F811
+    """PASSES ON BASE: the branch has them from main, and the runner writes to them in the root checkout."""
+    record = "---\nissue: issues/0001-widget.md\ntitle: t\nstate: {}\nbranch: work\n---\nb\n"
+    _put(repo, PR, record.format("open"))
+    repo.commit("records", "-f")
+    rc, out = _guard(repo, lambda: _put(repo, "app.py"))
+    assert rc == 0 and "PROTECTED_OK" in out, out
+    _put(repo, PR, record.format("validating"))
+    _put(repo, "issues/0001-widget.md", "---\ntitle: widget\nstate: in-progress\n---\n")
+    rc, out = repo.sh("python", "factory/guard.py", "--base", "main")
+    assert rc == 0 and f"ok     {PR}" in out, out
+
+
+# ------------------------------------------------------------------ what becomes of such a PR
+def _open(r, name="0001-widget", bring=None, text="x\n"):
+    """An open PR of the file backend: a branch with one new file and, if asked, `bring`."""
+    _git(r.root, "checkout", "-q", "-b", f"factory/{name}")
+    _put(r, "widget.py")
+    if bring:
+        _put(r, bring, text)
+    r.commit("widget", "-f")
+    _git(r.root, "checkout", "-q", "main")
+    _put(r, f".factory/prs/{name}.md", f"---\nissue: issues/{name}.md\ntitle: t\nstate: open\nbranch: factory/{name}\nattempts: 0\n---\nb\n")
+    return f".factory/prs/{name}.md"
+
+
+@pytest.mark.parametrize("brings", [".factory/prs/0009-made-up.md", "issues/0009-made-up.md"])
+def test_a_pr_that_brings_a_record_goes_to_a_human_who_is_told_the_file(repo, brings):  # noqa: F811
+    pr = _open(repo, bring=brings, text="---\ntitle: t\nstate: accepted\npriority: critical\nattempts: no number\n---\nb\n")
+    rc, out = repo.flow("validate-pr", pr)
+    assert rc == 3 and _state(repo, pr) == "state: needs-human", out
+    told = (repo.root / ".factory/needs-human.md").read_text()
+    assert f"{brings}: the factory's own state" in told.splitlines()[0], told
+    rc, out = repo.sh("python", "factory/state.py", "next")
+    assert (rc, out) == (0, "triage\tissues/0002-widget.md\n"), out
+
+
+def test_a_passed_pr_that_brings_a_record_is_not_merged(held):  # noqa: F811
+    """One that was validated before guard.py knew."""
+    _git(held.root, "checkout", "-q", "factory/0003-widget")
+    _put(held, ".factory/prs/0009-made-up.md")
+    held.commit("record", "-f")
+    _git(held.root, "checkout", "-q", "main")
+    held.record("passed")
+    out = held.tick()
+    assert "0009-made-up.md: the factory's own state" in out and _state(held) == "state: needs-human" and not held.merged(), out
