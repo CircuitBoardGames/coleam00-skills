@@ -169,8 +169,8 @@ STARTUP = """
 """.split()
 
 
-# `$NAME`, `${NAME}` or `${NAME:-default}`, and what follows it up to the next variable.
-VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?::?[-=]([^{}]*))?\})([^\s'\"`;|&<>(){}:$]*)")
+# `$NAME`, `${NAME}`, `${NAME%/}` or `${NAME:-default}`, and what follows it up to the next variable.
+VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?:(%/)|:?[-=]([^{}]*))?\})([^\s'\"`;|&<>(){}:$]*)")
 # `NAME=value`, `${NAME:=value}`, or fish's `set -gx NAME value`. A value is one word, with the quotes in it.
 ASSIGNED = re.compile(r"""(?:\bset\s+(?:-[\w-]+\s+)*|\b(?=\w+[:+]?=))(\w+)(?:[:+]?=|\s+)((?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])+)""")
 
@@ -178,13 +178,14 @@ ASSIGNED = re.compile(r"""(?:\bset\s+(?:-[\w-]+\s+)*|\b(?=\w+[:+]?=))(\w+)(?:[:+
 def paths_in(text: str, ends: str = "", known: dict | None = None, unknown: list | None = None) -> list[str]:
     """The absolute paths a piece of shell names. Of its variables HOME is filled in, and what `known` has values
     for: a wrapper's $PWD is wherever this node happens to start. `${NAME:-default}` is read as its default too.
-    A character of `ends` ends a path too. `unknown` gets the others: the name, and what follows it. In between, and
-    in `known`, such a name stands between two \\x01, so that it is still seen when it comes by way of another."""
+    A character of `ends` ends a path too. `unknown` gets the others: the name, and what follows it, but no
+    `${NAME%/}`, which is mostly the variable of a loop. In between, and in `known`, such a name stands between two
+    \\x01, so that it is still seen when it comes by way of another."""
     def fill(m):
-        values = [*((known or {}).get(m[1] or m[2]) or [f"\x01{m[1] or m[2]}\x01"]), *(m[3] or "").split()]
-        return " ".join(v + m[4] for v in values)
+        values = [*((known or {}).get(m[1] or m[2]) or ([] if m[3] else [f"\x01{m[1] or m[2]}\x01"])), *(m[4] or "").split()]
+        return " ".join((v.removesuffix("/") if m[3] else v) + m[5] for v in values)
     text = re.sub("[\0\x01]", "", text)      # a shell skips it, and no path can have one
-    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", text)
+    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME(?:%/|:?[-=][^{}]*)?\}", lambda m: "" if "#" in m[0] else "~", text)
     while VARIABLE.search(text):             # a default in a default: from the inside out. No value has a `$` in it
         text = VARIABLE.sub(fill, text)
     if unknown is not None:

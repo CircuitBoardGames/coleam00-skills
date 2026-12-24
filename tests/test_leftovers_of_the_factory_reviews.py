@@ -225,8 +225,11 @@ def test_a_merge_state_that_github_works_out_later_merges_what_was_validated(qui
     ({".zshrc": 'source "${C:-$HOME/.omz}/init.zsh"\n', ".cache/zsh/init.zsh": ""}, "may name by $C, which no startup file sets"),
     ({".bashrc": ". $E/x\nE=$D/bin\nD=$C/zsh\nC=~/.cache\n"}, "names by a variable"),
     ({".config/fish/config.fish": "set --global C ~/.cache/zsh\nfish_add_path $C/bin\n"}, "names by a variable"),
+    ({".bashrc": 'C="$HOME/.cache/"\n. "${C%/}/zsh/init.zsh"\n'}, "names by a variable"),
+    ({".bashrc": '. "${HOME:-/root}/.cache/zsh/init.zsh"\n'}, "names"),
+    ({".bashrc": '. "${HOME%/}/.cache/zsh/init.zsh"\n'}, "names"),
 ], ids=["default-in-a-default", "variable", "other-file", "as-nvm-writes-it", "fish", "set-nowhere",
-        "set-nowhere-by-another", "set-nowhere-with-a-default", "backwards", "fish-long"])
+        "set-nowhere-by-another", "set-nowhere-with-a-default", "backwards", "fish-long", "without-its-slash", "home-with-a-default", "home-without-its-slash"])
 def test_a_cache_that_a_startup_file_names_by_a_variable_is_refused(at_home, files, says):  # noqa: F811
     r = at_home
     (r.home / ".cache/zsh").mkdir(parents=True)
@@ -238,12 +241,12 @@ def test_a_cache_that_a_startup_file_names_by_a_variable_is_refused(at_home, fil
 
 @needs_bwrap
 def test_ordinary_startup_files_refuse_no_ordinary_cache__control(at_home):  # noqa: F811
-    """PASSES ON BASE: variables that are set nowhere, to a command's output, or by way of themselves."""
+    """PASSES ON BASE: variables that are set nowhere, by a loop, to a command's output, or by way of themselves."""
     r = at_home
     _write(r.home / ".bashrc", 'for i in /etc/profile.d/*.sh; do . "$i"; done\nexport PATH="$GEM_HOME/bin:$PATH"\n'
            'B=$(brew --prefix)\n. "$B/etc/x.sh"\n. "$ZDOTDIR/.zshrc"\nZC="$XDG_CACHE_HOME/zsh"\n. "${ZC:-$HOME/.omz}/init.zsh"\nexport A=$A/x:$A/y\nexport NPM=~/.npm\n'
-           'export BUN="$HOME/.bun"\nexport PATH=$BUN/bin:$PATH\neval "$(tool init "${SHELL##*/}")"\n' + "A=$A/x:$A/y\n" * 40)
-    for name in (".npm/_cacache/x", ".cache/pre-commit/x", ".bun/install/cache/x"):
+           'for d in ~/opt/*/; do PATH="${d%/}/cmds:$PATH"; done\nexport BUN="$HOME/.bun"\nexport PATH=$BUN/bin:$PATH\neval "$(tool init "${SHELL##*/}")"\n' + "A=$A/x:$A/y\n" * 40)
+    for name in (".npm/_cacache/x", ".npm/cmds/x", ".cache/pre-commit/x", ".bun/install/cache/x"):
         _write(r.home / name)
     said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.npm ~/.cache/pre-commit ~/.bun/install/cache")
     assert "sandbox" in said, said
