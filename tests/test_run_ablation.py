@@ -845,6 +845,26 @@ def test_the_stripped_plugin_is_enabled_in_the_stripped_arm_only_and_other_hooks
     assert "side-effect" not in json.dumps(seen)
 
 
+@pytest.mark.parametrize("files", [{}, {".gitignore": ".claude/\n"}, {".gitignore": "!.claude/settings.json\n"},
+                                   {".claude/settings.local.json": "{}"}],
+                         ids=["none", "ignored", "never-ignored", "local-only"])
+def test_a_stripped_plugin_works_where_no_settings_file_is_tracked(tmp_path, files):
+    """Before the fix every run failed: git update-index cannot mark a file that is not in the index."""
+    root = _committed_repo(tmp_path)
+    (root / ".claude").mkdir()
+    for name, text in files.items():
+        (root / name).write_text(text)
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "files"], root)
+    for arm, plugins in ((ra.CONTROL, {}), (ra.STRIPPED, {"enabledPlugins": {"p@m": True}})):
+        rec = ra.run_one(root, ra.head_sha(root), arm, 1, "x", [], None,
+                         "git status --porcelain > status.txt; cp .claude/settings.json seen.json", 60, False,
+                         strip_surfaces=("memory",), stripped_plugin="p@m")
+        assert rec["ok"] and rec["files_changed"] == ["seen.json", "status.txt"], rec   # the arm is not labelled
+        assert [l for l in rec["diff"].splitlines() if l.startswith("+") and "+++" not in l] == [
+            "+" + json.dumps(plugins), "+?? status.txt"], rec["diff"]
+
+
 def test_the_stripped_env_reaches_the_stripped_arm_only(tmp_path, monkeypatch):
     monkeypatch.delenv("ABLATE_PROBE", raising=False)
     root = _committed_repo(tmp_path)

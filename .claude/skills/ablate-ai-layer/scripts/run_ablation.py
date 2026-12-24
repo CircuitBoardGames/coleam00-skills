@@ -388,9 +388,14 @@ def apply_variant(wt: Path, patch: Path) -> list[str]:
     git(["apply", str(patch)], wt)
     git(["add", "-A"], wt)
     paths = [l for l in git(["diff", "--cached", "--name-only"], wt).splitlines() if l]
+    amend_base(wt)
+    return paths
+
+
+def amend_base(wt: Path) -> None:
+    """Fold what is staged into the run's one snapshot commit."""
     git(["-c", "user.name=ablate", "-c", "user.email=ablate@localhost", "-c", "commit.gpgsign=false",
          "commit", "-q", "--amend", "--no-edit", "--no-verify"], wt)
-    return paths
 
 
 def snapshot(root: Path, sha: str, wt: Path, drop: list[str]) -> list[str]:
@@ -500,8 +505,12 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
                     json.dumps(surface_project_settings(arm, snapshots or [], strip_caches,
                                                         stripped_plugin)),
                     encoding="utf-8")
-                hide_stripped(wt, [".claude/settings.json", *git(
-                    ["ls-files", "--", ".claude/settings.local.json"], wt).splitlines()])
+                tracked = git(["ls-files", "--", *SETTINGS_FILES], wt).splitlines()
+                if ".claude/settings.json" not in tracked:
+                    # skip-worktree hides tracked files only, so a new one joins the base commit.
+                    git(["add", "-f", "--", ".claude/settings.json"], wt)
+                    amend_base(wt)
+                hide_stripped(wt, tracked)
                 if arm == STRIPPED and stripped_plugin:
                     rec["stripped_plugin"] = stripped_plugin
                 if arm == STRIPPED and "caches" in strip_surfaces:
