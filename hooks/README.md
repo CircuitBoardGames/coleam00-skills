@@ -39,7 +39,7 @@ Rules got ignored. Guards did not.
 | `pre_tool_use_dependencies.py` | **PreToolUse** | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies this session. | **Yes** (or injects) |
 | `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`. A greppable audit trail of everything the agent did. Recognisable credentials are masked, and a `.gitignore` beside the log keeps it out of commits. | No |
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. Fenced as untrusted data, because a pull request can write all of it. | No |
-| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. If a test was edited, renamed or deleted since then, it blocks once more in that turn, then lets the turn end and tells you which files. | **Yes** |
+| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. If a test was edited, renamed or deleted since then, it blocks once more in that turn, then lets the turn end and tells you which files. A change you were told of does not block again. | **Yes** |
 | `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. | No |
 
 That split is the mental model: **pre = gate, post = log.** Pre-hooks fire before the action, so they can stop
@@ -114,6 +114,12 @@ does. `stop_tests_must_pass.py` does not run the suite again on such a stop; it 
 blocks for them once per turn. So it blocks a turn at most twice, and a turn can still end red, or with changed
 tests: the first is not reported again, the second is shown to you as a message.
 
+What counts as a changed test: a file under `TEST_GLOBS` that was there when the suite first failed and is now
+different or gone. Two things do not count. A file that the suite itself writes or removes while the hook runs it, such
+as `tests/report.xml`, unless it is named like a test (`test_*.py`, `*.spec.*`, ...). And a change you were already
+told of, as long as the file stays the same: you may have asked for it. So the hook does not catch an agent that lets
+the suite rewrite its own fixtures or `conftest.py`, and it tells you of a changed test once, not on every turn.
+
 **6. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
 because of your shell profile works when you test by hand and fails when the hook runs it. And if your profile
 prints anything at startup, that text mixes into the hook's stdout and breaks JSON parsing.
@@ -128,6 +134,10 @@ counts, which answers "did my matcher actually match."
 | `0` | Allow. stdout is parsed for JSON on the events that accept it. |
 | `2` | **Block.** stderr goes back to the agent as the reason, so it adapts. |
 | anything else | Non-blocking error. Shown to you, execution continues. |
+
+A hook that runs out of its `timeout` does not block either: Claude Code stops the hook and runs the tool. So
+`pre_tool_use_secrets.py` refuses a command it has not finished reading after 8 seconds (`GIVE_UP_AFTER`, keep it well
+below the `timeout` in `settings.json`), and one that nests texts too deeply. Any other error in it still allows the call.
 
 Exit `1` is the trap: it means "error," and Claude Code logs it and carries on. If you meant to block and you
 exit 1, nothing is blocked and you will not be told.
@@ -180,8 +190,19 @@ passes, and so does a script that is run afterwards. Some mentions are still ref
 first check is a plain text search: `rm -rf` with the flags joined, `os.environ` and `process.env`, and `.env` in a
 command that does not also name `.env.example`.
 
-The tool logins (`~/.kube/config`, `~/.docker/config.json`, ...) are refused where a command could show them.
-Pointing a tool at one is allowed: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`.
+In a command that names `.env.example` too, and for the tool logins (`~/.kube/config`, `~/.docker/config.json`, ...),
+the guard asks whether a command could show the file. It knows a fixed list of those that cannot, and refuses the rest.
+These pass:
+
+- setting up and using an env file: `cp .env.example .env && sed -i "s/^PORT=.*/PORT=3001/" .env`, then
+  `docker compose --env-file .env up` or `source .env && npm start`, also through `ssh host '...'` and `docker exec`
+- pointing a tool at a login: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`, and a mount
+  that keeps the name, `docker run -v ~/.kube/config:/root/.kube/config`
+- naming a file: `ls`, `find -name`, `git ls-files`, `git grep '.kube/config'`, a commit message
+
+These are refused although they may be harmless, so run them yourself or without the name: copying a login
+(`cp ~/.kube/config x`), a mount under another name, `sed -i` with more than `s`, `d`, `a`, `i` and `c`, code in a string
+(`python -c "...'.env'..."`), `export $(cat .env)`, comparing `.env` with its template, and a tool the list does not have.
 
 What it deliberately does not cover is the two-step route: nothing stops the agent writing a script that reads
 the environment and then running it, because the run looks innocent. Closing that means inspecting the

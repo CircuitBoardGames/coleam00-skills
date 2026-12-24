@@ -3,17 +3,21 @@ that follows a block, and no turn is blocked for ever."""
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks/stop_tests_must_pass.py"
 # Red while code.txt says "bug" or a test says "fail". A red run leaves a file under tests/, a green one removes it,
-# and every run rewrites a report there.
+# and every run rewrites a report there. While code.txt says "broken" it ends before it writes anything.
 SUITE = """import pathlib, sys
 tests = pathlib.Path("tests")
+if "broken" in pathlib.Path("code.txt").read_text():
+    sys.exit(1)
 red = "bug" in pathlib.Path("code.txt").read_text() or any("fail" in p.read_text() for p in tests.glob("test_*.py"))
 left = tests / "tmp_out.txt"
 left.write_text("x") if red else left.unlink(missing_ok=True)
@@ -115,4 +119,58 @@ def test_changed_test_data_still_blocks_a_green_stop__control(stop, project):
     assert stop() == 2
     (project / "code.txt").write_text("fixed")
     (project / "tests/data.json").write_text("2")
+    assert stop() == 2
+
+
+def test_a_report_of_an_earlier_run_does_not_block_a_green_stop(stop, project):
+    """The red run ends at an import, so the report it would have rewritten is the old one."""
+    (project / "tests/report.xml").write_text("old")
+    (project / "code.txt").write_text("broken")
+    assert stop() == 2
+    (project / "code.txt").write_text("fixed")
+    assert [stop(), stop()] == [0, 0]
+
+
+def test_a_file_that_a_later_red_run_wrote_does_not_block_either(stop, project):
+    (project / "tests/tmp_out.txt").write_text("old")
+    (project / "code.txt").write_text("broken")
+    assert stop() == 2
+    (project / "code.txt").write_text("bug")
+    assert stop() == 2
+    (project / "tests/tmp_out.txt").unlink()  # say, by a run of the agent's own
+    (project / "code.txt").write_text("fixed")
+    assert stop() == 0
+
+
+def test_a_change_the_user_was_told_of_does_not_block_every_later_turn(stop, project):
+    """They may have asked for it. The turn that makes it is blocked, and they are told; the next ones are not."""
+    assert stop() == 2
+    (project / "tests/test_foo.py").write_text("changed as asked")
+    (project / "code.txt").write_text("fixed")
+    assert [stop(), stop(again=True)] == [2, 0]
+    assert [stop(), stop()] == [0, 0]
+
+
+def test_one_more_change_after_that_blocks_again__control(stop, project):
+    assert stop() == 2
+    (project / "tests/test_foo.py").write_text("changed as asked")
+    (project / "code.txt").write_text("fixed")
+    assert [stop(), stop(again=True)] == [2, 0]
+    (project / "tests/test_foo.py").write_text("and once more")
+    assert stop() == 2
+
+
+def test_a_suite_that_rewrites_a_test_does_not_get_a_green_stop__control(stop, project):
+    assert stop() == 2
+    (project / "suite.py").write_text('import pathlib; pathlib.Path("tests/test_foo.py").write_text("easy")')
+    assert stop() == 2
+
+
+def test_a_test_dated_in_the_future_is_watched_too(stop, project):
+    """A clock that is ahead, as on some mounts, does not make it a file of the suite's."""
+    later = time.time() + 3600
+    os.utime(project / "tests/test_foo.py", (later, later))
+    assert stop() == 2
+    (project / "tests/test_foo.py").unlink()
+    (project / "code.txt").write_text("fixed")
     assert stop() == 2

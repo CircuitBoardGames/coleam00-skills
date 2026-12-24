@@ -99,3 +99,15 @@ def test_a_forced_delete_is_refused_wherever_its_option_stands(drive, command):
 @pytest.mark.parametrize("command", ["docker run --rm alpine tail -f log", "rm a.txt && tail -f log"])
 def test_another_commands_option_is_not_rms__control(drive, command):
     assert drive.refuses("Bash", command) is None
+
+
+def test_a_long_run_of_rm_does_not_stall_the_refuse_list(drive):
+    """Four times the text may take about four times the CPU time, not sixteen."""
+    def seconds(repeats):
+        started = time.process_time()
+        assert drive.refuses("Bash", "rm " * repeats) is None
+        return time.process_time() - started
+
+    small = min(seconds(1500) for _ in range(3))
+    large = min(seconds(6000) for _ in range(3))
+    assert large < 8 * small + 0.05, (small, large)

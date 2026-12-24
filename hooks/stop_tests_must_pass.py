@@ -73,7 +73,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 SECRET_NAME = re.compile(
     r"(?:TOKEN|SECRETS?|PASSWORD|PASSWD|PASSPHRASE|APIKEY|(?:^|_)(?:PASS|PAT|KEYS?|CREDENTIALS?|AUTH))(?:_|$)",
@@ -106,7 +106,8 @@ def _snapshot_path(session_id: str) -> Path:
 
 
 def _snapshot(session_id: str) -> dict:
-    """What we recorded when we first blocked: {"files": {path: sha1}, "told": bool}.
+    """What we recorded when we first blocked: {"files": {path: sha1}, "told": bool,
+    "reported": {path: sha1 or None}}, the last being the changes the user was told of.
     Empty unless we actually blocked earlier in this session, so a normal green turn
     never pays for the comparison."""
     try:
@@ -116,30 +117,52 @@ def _snapshot(session_id: str) -> dict:
         return {}
 
 
-def _save_snapshot(session_id: str, files: dict, told: bool) -> None:
-    _snapshot_path(session_id).write_text(json.dumps({"files": files, "told": told}), encoding="utf-8")
+def _save_snapshot(session_id: str, state: dict) -> None:
+    _snapshot_path(session_id).write_text(json.dumps(state), encoding="utf-8")
 
 
-def _written_since(path: Path, started_ns: int) -> bool:
+def _stamps(root: Path, session_id: str) -> dict:
+    """(time, size) of the files in the snapshot, None for a missing one. Taken before and
+    after a run, it tells which of them the run itself wrote or removed."""
+    stamps = {}
+    for rel in _snapshot(session_id).get("files", {}):
+        try:
+            stat = (root / rel).stat()
+            stamps[rel] = stat.st_mtime_ns, stat.st_size
+        except OSError:
+            stamps[rel] = None
+    return stamps
+
+
+def _written_between(path: Path, start_ns: int, end_ns: int) -> bool:
     try:
-        return path.stat().st_mtime_ns > started_ns
+        return start_ns < path.stat().st_mtime_ns <= end_ns
     except OSError:
         return True
 
 
-def _remember_tests(root: Path, session_id: str, started_ns: int) -> None:
+def _named_like_a_test(rel: str) -> bool:
+    return any(PurePosixPath(rel).match(glob[3:]) for glob in TEST_GLOBS if glob.startswith("**/"))
+
+
+def _remember_tests(root: Path, session_id: str, started_ns: int, written: set) -> None:
     """Record test-file hashes the first time we block. Only the first time -
     re-recording after every block would let the agent edit tests one turn at a
     time and never trip the comparison.
 
-    A file that the suite itself wrote during this run (`started_ns`), such as a
-    report or a temp file under tests/, is not a test: it may change or go away."""
-    files = _snapshot(session_id).get("files")
-    if files is None:
+    A file that the suite itself wrote during a red run, such as a report or a temp file
+    under tests/, is not a test: it may change or go away. In the first run (since
+    `started_ns`) its time tells, later (`written`) the comparison with the snapshot."""
+    state = _snapshot(session_id)
+    if state:
+        files = {rel: digest for rel, digest in state["files"].items() if rel not in written}
+    else:
+        now_ns = time.time_ns()  # a file dated later than this is not from the run
         files = {rel: digest for rel, digest in _test_files(root).items()
-                 if not _written_since(root / rel, started_ns)}
+                 if not _written_between(root / rel, started_ns, now_ns)}
+    state.update(files=files, told=False)
     try:
-        _save_snapshot(session_id, files, told=False)
+        _save_snapshot(session_id, state)
     except Exception:  # noqa: BLE001
         pass
 
@@ -152,29 +175,42 @@ def _forget_tests(session_id: str) -> None:
         pass
 
 
-def _tampered_tests(root: Path, session_id: str) -> list:
-    """Test files that changed or went away since we blocked."""
+def _tampered_tests(root: Path, session_id: str) -> dict:
+    """Test files that changed or went away since we blocked: {path: sha1 or None}."""
     before = _snapshot(session_id).get("files")
     if not before:
-        return []
+        return {}
     now = _test_files(root)
     # Only files present at snapshot time. A brand-new test file is the agent
     # adding coverage, which is good and must not be punished. A missing one counts:
     # deleting or renaming a failing test turns the suite green just as well.
-    return sorted(rel if rel in now else f"{rel} (missing)"
-                  for rel, digest in before.items() if now.get(rel) != digest)
+    return {rel: now.get(rel) for rel, digest in sorted(before.items()) if now.get(rel) != digest}
 
 
-def _refuse_tampering(session_id: str, tampered: list) -> None:
+def _tampered_for_green(root: Path, session_id: str, written: set) -> dict:
+    """The changed tests that make this green run worth nothing. Not among them: what the
+    run itself wrote, such as a report that an earlier run had left, and a change that the
+    user was already told of, if the file is still the same. That one is theirs to judge,
+    and they may well have asked for it."""
+    reported = _snapshot(session_id).get("reported", {})
+    return {rel: digest for rel, digest in _tampered_tests(root, session_id).items()
+            if rel not in written and reported.get(rel, "") != digest}
+
+
+def _names(tampered: dict) -> list:
+    return [rel if digest else f"{rel} (missing)" for rel, digest in tampered.items()]
+
+
+def _refuse_tampering(session_id: str, tampered: dict) -> None:
     """Block the stop because the tests changed, and note that this turn was told."""
     # First the note, then the block. If the note cannot be saved this raises, and
     # main() lets the turn end: a block we cannot remember could repeat for ever.
-    _save_snapshot(session_id, _snapshot(session_id)["files"], told=True)
+    _save_snapshot(session_id, {**_snapshot(session_id), "told": True})
     print(
         "BLOCKED: the tests changed after this hook blocked the turn, so a green "
         "suite proves nothing.\n\n"
         "Changed or missing since this hook first blocked:\n  "
-        + "\n  ".join(tampered)
+        + "\n  ".join(_names(tampered))
         + "\n\nRestore these files and fix the code under test "
         "instead. If you believe a test is genuinely wrong, say so "
         "and stop. Do not edit it. That call is the human's, not "
@@ -192,13 +228,17 @@ def _stop_after_a_block(root: Path, session_id: str) -> None:
     pay off. It blocks once: the next stop ends the turn and tells the user instead.
     So a turn is blocked at most twice, once for the suite and once for the tests.
     """
-    tampered = _tampered_tests(root, session_id) if GUARD_TEST_EDITS else []
+    tampered = _tampered_tests(root, session_id) if GUARD_TEST_EDITS else {}
     if tampered and not _snapshot(session_id).get("told"):
         _refuse_tampering(session_id, tampered)
     if tampered:
+        try:
+            _save_snapshot(session_id, {**_snapshot(session_id), "reported": tampered})
+        except Exception:  # noqa: BLE001
+            pass  # the next green stop then blocks once more
         print(json.dumps({"systemMessage": (
             "The turn ended with changed tests, so do not trust a green suite. "
-            "Changed or missing since the tests failed: " + ", ".join(tampered)
+            "Changed or missing since the tests failed: " + ", ".join(_names(tampered))
         )}))
     sys.exit(0)
 
@@ -279,6 +319,7 @@ def main() -> None:
 
         run_dir = project_root / TEST_SUBDIR if TEST_SUBDIR else project_root
 
+        before = _stamps(project_root, session_id)
         started_ns = time.time_ns()
         result = subprocess.run(
             TEST_COMMAND,
@@ -290,10 +331,15 @@ def main() -> None:
             timeout=TIMEOUT_SECONDS,
         )
 
+        # Files of the snapshot that this run wrote or removed. One that is named like a
+        # test still counts as changed: a suite has no reason to rewrite its own tests.
+        after = _stamps(project_root, session_id)
+        written = {rel for rel in after if after[rel] != before.get(rel) and not _named_like_a_test(rel)}
+
         if result.returncode == 0:
             # Green. But green because the code got fixed, or green because the
             # test got rewritten? Only ask if we blocked earlier in this session.
-            tampered = _tampered_tests(project_root, session_id) if GUARD_TEST_EDITS else []
+            tampered = _tampered_for_green(project_root, session_id, written) if GUARD_TEST_EDITS else {}
             if not tampered:
                 # Cleared honestly. Drop the snapshot so the guard covers only
                 # the red-to-green window it was created for. Leave it in place
@@ -305,7 +351,7 @@ def main() -> None:
             sys.exit(0)  # green - let it finish
 
         if GUARD_TEST_EDITS:
-            _remember_tests(project_root, session_id, started_ns)
+            _remember_tests(project_root, session_id, started_ns, written)
 
         output = _clip((result.stdout or "") + "\n" + (result.stderr or ""))
         withheld = _withheld(os.environ)

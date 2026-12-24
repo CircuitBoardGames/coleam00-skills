@@ -18,7 +18,9 @@ Two guarantees ship here:
   2. The agent can never run a destructive `rm -rf`, joined or as `rm -r -f`.
 
 Everything else is allowed (exit 0). The hook FAILS OPEN: any unexpected error
-exits 0, so a bug in this script can never brick your session.
+exits 0, so a bug in this script can never brick your session. A command it cannot
+finish reading is the exception, and is refused: Claude Code runs the command when
+a hook times out, so "too long to check" must not come to mean "allowed".
 
 MAKE IT YOURS: the two `is_*` functions below are the entire policy. Add your own
 (protected paths, prod config, lockfiles, migrations), or run the `hooks-create`
@@ -37,9 +39,17 @@ The hook is the enforcement point, not omniscience.
 """
 
 import functools
+import itertools
 import json
+import os
 import re
+import shlex
 import sys
+import threading
+
+# Seconds before a command that is still being read is refused. Keep it well below the
+# "timeout" of this hook in settings.json: past that one, the command runs unchecked.
+GIVE_UP_AFTER = 8
 
 # Committed template files that are safe to read. Everything else that looks like
 # an env file is treated as real secrets. Change this one line if your repo uses a
@@ -66,8 +76,13 @@ LOGIN_PATH = re.compile(
     r"|/proc/(?:(?!/proc/)\S)+/environ\b",
     re.IGNORECASE,
 )
-# A setting that only tells a tool where its login is: `export KUBECONFIG=~/.kube/config`.
-_POINTS_AT_LOGIN = re.compile(r"(?:KUBECONFIG|AWS_CONFIG_FILE|NPM_CONFIG_USERCONFIG|--kubeconfig)=")
+# A setting or option that only tells a tool where its file is: `export KUBECONFIG=~/.kube/config`.
+_POINTS_AT_FILE = re.compile(
+    r"(?:KUBECONFIG|AWS_CONFIG_FILE|NPM_CONFIG_USERCONFIG|CLOUDSDK_CONFIG|DOCKER_CONFIG|GH_CONFIG_DIR)=(?=.)"
+    r"|--(?:kubeconfig|userconfig|config-file|env-file|exclude)(?:=|$)"
+)
+# With `--env-file`, a command in a container or a subcommand that prints what was loaded.
+_PRINTS_ENV_FILE = re.compile(r"(?:^|[\s;&|(])(?:env|export|set|declare|config|convert)(?:$|[\s;&|)])")
 
 # ...and they do not only live in FILES. Each of these reads them straight out of
 # the process environment, which a file-only guard waves right through.
@@ -90,36 +105,68 @@ _SECRET_VARIABLE = re.compile(r"\$\{?[A-Z_]*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIA
 # Commands that run the command after them, each with its options that take a value:
 # the one-letter ones, then the long ones. `env` is one of these, and with nothing
 # left to run it prints the whole environment.
-_WRAPPERS = {
+_WRAPPERS = {name: options.split(" ") for name, options in {
     "env": "aCPu argv0 chdir unset",
     "sudo": "CDghpRrTtUu close-from chdir group host prompt chroot role type command-timeout other-user user",
     "doas": "Cu", "nice": "n adjustment", "ionice": "cnpPu class classdata", "timeout": "ks kill-after signal",
     "time": "fo format output", "exec": "a", "stdbuf": "eio error input output",
     "xargs": "adEILnPs arg-file delimiter max-args max-chars max-procs",
     "command": "", "builtin": "", "coproc": "", "nohup": "", "setsid": "",
-    "git": "Cc",  # its subcommand is what runs
+    "git": "Cc", "direnv": "",  # the subcommand is what runs
+}.items()}
+# The same for commands that run one on another machine or in a container.
+_REMOTE_OPTIONS = {
+    "ssh": "BbcDEeFIiJLlmOopQRSWw".split(" "),
+    "exec": ("cefHlnpuw ansi config container context detach-keys env env-file file host index kubeconfig log-level "
+             "namespace parallel profile progress project-directory project-name user workdir").split(" "),
 }
+_CONTAINERS = ("docker", "docker-compose", "podman", "nerdctl", "kubectl")
 # Options that make a wrapper do something else: look a name up, start empty, print help.
 _WRAPPER_RUNS_NOTHING = {
     "command": ("-v", "-V"),
     "env": ("-i", "-", "--ignore-environment", "-S", "--help", "--version"),
 }
-_KEYWORDS = ("if", "then", "elif", "else", "while", "until", "do", "!")
+_KEYWORDS = ("if", "then", "elif", "else", "while", "until", "do", "!",
+             "elseif", "foreach", "try", "catch", "finally", "-not")  # PowerShell
 _SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "su")
 
 # Commands that name files or print their own arguments, and never show what a file holds.
 _NAMES_ONLY = (
-    "echo", "printf", "test", "[", "[[", "ls", "stat", "touch", "mkdir", "chmod", "chown", "chgrp", "rm", "tee",
-    "git rm", "git check-ignore", "write-host", "write-output", "test-path", "set-content", "out-file",
+    "echo", "printf", "test", "[", "[[", "ls", "stat", "du", "wc", "basename", "dirname", "realpath", "touch", "mkdir",
+    "truncate", "chmod", "chown", "chgrp", "rm", "tee", "true", ":", "done", "fi", "code", "cursor", "nano", "open",
+    "git rm", "git mv", "git check-ignore", "git ls-files", "git status", "git reset", "git update-index",
+    "direnv allow", "notify-send", "find",
+    "write-host", "write-output", "test-path", "set-content", "add-content", "out-file", "new-item", "remove-item",
 )
+# Except with these options: `find -exec cat {} +`, `wc --files0-from=.env`.
+_RUNS_OR_READS = re.compile(r"-(?:exec|ok|fprint)|--?files0-from|--pathspec-from")
+_PRINTS_NOTHING = ("test", "[", "[[", "test-path")
+# These put a name where the commands after them find it: `cd ~/.config/gh`, `for f in .env`.
+_HOLDS_A_NAME = ("cd", "for")
+# Commands to which their input is only text, neither file names nor code.
+_FILTERS = ("cat", "head", "tail", "sort", "uniq", "wc", "tr", "cut")
 # Commands whose last argument is written, not read.
-_COPIES = ("cp", "mv", "install", "copy", "copy-item", "move-item")
-_GREPS = ("grep", "egrep", "fgrep", "rg")
+_COPIES = ("cp", "mv", "ln", "install", "rsync", "scp", "copy", "copy-item", "move-item")
+_GREPS = ("grep", "egrep", "fgrep", "git grep", "rg")
 # Commands that take a message, and the options it follows.
+_MESSAGE = re.compile(r"-[a-z]*m|--message(?=$|=)")
 _MESSAGES = {
-    "git commit": re.compile(r"-[a-z]*m|--message"), "git tag": re.compile(r"-[a-z]*m|--message"),
-    "gh": re.compile(r"-[bnt]|--(?:body|notes|title)"),
+    **dict.fromkeys(("git commit", "git tag", "git merge", "git stash", "git notes"), _MESSAGE),
+    "gh": re.compile(r"-[bnt]|--(?:body|notes|title)(?=$|=)"),
+    "glab": re.compile(r"-[dmt]|--(?:description|message|title)(?=$|=)"),
 }
+# Editing code that can only change text. Other sed commands read and write files, or run a program.
+_SUBSTITUTE = r"s([^\w\s\\({\[<])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gIi\d]*(?=[\s;]|$)"
+_EDITS = {
+    "sed": re.compile(r"[\s;]*(?:(?:(?:\d+|\$|/(?:\\.|[^/\\\n])*/)[\s,]*){0,2}!?(?:" + _SUBSTITUTE
+                      + r"|d(?=[\s;]|$)|[aic][^\n]*)[\s;]*|$)"),
+    "perl": re.compile(r"[\s;]*(?:" + _SUBSTITUTE + r"[\s;]*|$)"),
+}
+# Perl also runs code inside a pattern: `@{[ ... ]}`, `$x[ ... ]`, `(?{ ... })`. `$1` and a final `$` do not.
+_PERL_CODE = re.compile(r"@|\?\??\{|\$(?!(?:\d|\{\d\})(?![\[{-])|[/|)]|$)")
+# A file that `source` loads. Anything else it prints line by line, as commands it cannot find.
+_ENV_FILE = re.compile(r"(?:.*/)?\.env(?:\.\w+)*")
+_VARIABLE = re.compile(r"\$\{?[A-Za-z_]")
 
 BLOCKED_ENV_MESSAGE = (
     "BLOCKED: access to secrets is not allowed.\n"
@@ -156,18 +203,30 @@ def _join_lines(command: str) -> str:
     return re.sub(r"\\\r?\n", "", command)
 
 
+def _powershell_as_shell(command: str) -> str:
+    """The same line in the spelling the scanner reads: the escape is a backslash, and
+    a variable is set as `NAME=value`, or as `name= command`."""
+    command = command.replace("\\", "/").replace("`", "\\")
+    command = re.sub(r"\$env:(\w+)[ \t]*=[ \t]*(?!=)", r"\1=", command, flags=re.IGNORECASE)
+    return re.sub(r"\$(\w+)[ \t]*=[ \t]*(?!=)", r"\1= ", command)
+
+
 # How much a text that a command is given can do: it is only stored or printed, a
 # program reads it, or a shell runs it.
 _DATA, _READ, _RUN = 0, 1, 2
 
 _BREAKS = " \t\r\n;&|<>()"
 _PLAIN = re.compile(r"[^ \t\r\n;&|<>()`'\"\\$]+")
-_INERT = re.compile(r"[^`\"\\$}]+")
+_POWERSHELL_PLAIN = re.compile(r"[^ \t\r\n;&|<>(){}`'\"\\$]+")
+_INERT = re.compile(r"[^`'\"\\$}]+")
 _OPERATOR = re.compile(r"&>>?|<<<|<<-?|<[>&(]?|>[>|&(]?|\|\||\|&?|&&?|;;?&?|[()\n]")
 _DELIMITER = re.compile(r"[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\])+)")
 _ANSI_QUOTED = re.compile(r"\$'((?:\\.|[^'\\])*)'?", re.DOTALL)
 _BACKTICKED = re.compile(r"`((?:\\.|[^`\\])*)`?", re.DOTALL)
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
+_INDEX = re.compile(r"\w+\[[^]`$\s]*\]\+?=")  # `a[1<<2]=3`
+_OLD_ARITHMETIC = re.compile(r"\$\[[^]`$]*\]")
+_FUNCTION_NAME = re.compile(r"[ \t]+[^\s(){};]+")
 
 
 class _Word(str):
@@ -203,15 +262,28 @@ class _Pipeline(list):
 class _Shell:
     """Splits shell text into pipelines in one pass, and never raises on bad syntax."""
 
-    def __init__(self, text, pipelines=None):
+    budget = 0
+
+    @classmethod
+    def allow(cls, command):
+        """Start on a new command. A text inside another is read again on its own, so
+        nested ones could take their size times their depth. Past this they are refused."""
+        cls.budget = 200000 + 5 * len(command)
+
+    def __init__(self, text, outer=None, powershell=False):
         self.text, self.pos, self.heredocs = text, 0, []
-        self.pipelines = [] if pipelines is None else pipelines
+        self.pipelines = outer.pipelines if outer else []
+        self.powershell = outer.powershell if outer else powershell
+        _Shell.budget -= len(text)
+        if _Shell.budget < 0:
+            raise RecursionError("nested too deeply")
 
     def commands(self, parent=None, owner=None, end=""):
         """Read commands up to the bracket `end`, or to the end of the text."""
         text = self.text
         line = None  # the pipeline being read; None starts a new one
         redirect, parens, test, case, cases = "", 0, False, False, 0
+        pattern = False  # at the start of a case branch, where a bracket may open the pattern
         while self.pos < len(text):
             if line is None:
                 line, fresh = _Pipeline(parent, owner), True  # fresh: the next word is a command
@@ -222,6 +294,18 @@ class _Shell:
                 continue
             if text[self.pos] == "#":
                 self.pos = self._find("\n")
+                continue
+
+            if self.powershell and text[self.pos] in "(){}":
+                # Every bracket holds commands, also `if (...)` and `Get-Content (...)`.
+                char = text[self.pos]
+                self.pos += 1
+                if char == end:
+                    return
+                if char in "({":
+                    self.commands(line, None if fresh else command, ")" if char == "(" else "}")
+                    if not fresh:
+                        command.words.append(_Word("$()"))
                 continue
 
             match = _OPERATOR.match(text, self.pos)
@@ -243,9 +327,12 @@ class _Shell:
                         self.heredocs.append((line, command, word.group(1), op == "<<-"))
                 elif op[0] in "<>" or op[:2] == "&>":
                     redirect = op
+                elif op == "(" and pattern:
+                    pattern = False
+                elif op == "(" and not parens and self._arithmetic(self.pos - 1, line, command):
+                    pass
                 elif op == "(" and fresh and not parens:
-                    if not self._arithmetic(self.pos - 1, line, command):
-                        self.commands(line, None, ")")
+                    self.commands(line, None, ")")
                 elif op == "(" and not parens and re.compile(r"\s*\)").match(text, self.pos):
                     self.pos = self._find(")") + 1
                     command.words.clear()  # `name()` runs nothing; the body comes next
@@ -256,7 +343,7 @@ class _Shell:
                 elif parens:
                     parens -= op == ")"
                 elif op == ")" and cases:
-                    line[:], fresh = [_Command()], True  # the pattern of a case branch
+                    line[:], fresh, pattern = [_Command()], True, False  # the pattern of a case branch
                 elif op == ")" and end == ")":
                     return
                 elif op in ("|", "|&"):
@@ -264,6 +351,7 @@ class _Shell:
                     fresh = True
                 elif op != "\n" or command.words or len(line) == 1:  # a line may end in `|`
                     line = None
+                    pattern = pattern or cases > 0 and op in (";;", ";&", ";;&")
                 continue
 
             word = self._word(line, command)
@@ -284,13 +372,18 @@ class _Shell:
                     continue
                 elif fresh and word == "}" and end == "}":
                     return
+                elif fresh and word == "function":
+                    name = _FUNCTION_NAME.match(text, self.pos)
+                    self.pos = name.end() if name else self.pos
+                    continue
                 elif fresh:
                     test, case = word == "[[", word == "case"
                     cases -= word == "esac" and cases > 0
                 elif case and word == "in":
-                    case, cases, line = False, cases + 1, None
+                    case, cases, line, pattern = False, cases + 1, None, True
                     continue
-            fresh = fresh and word.bare and word in _KEYWORDS
+            pattern = False
+            fresh = fresh and word.bare and (word.lower() in _KEYWORDS or self.powershell and word.endswith("="))
             command.words.append(word)
 
     def _find(self, mark):
@@ -299,8 +392,12 @@ class _Shell:
 
     def _word(self, line, command):
         text, value, typed, bare = self.text, [], [], True
-        while self.pos < len(text) and text[self.pos] not in _BREAKS:
-            char, plain = text[self.pos], _PLAIN.match(text, self.pos)
+        breaks, plain_text = (_BREAKS + "{}", _POWERSHELL_PLAIN) if self.powershell else (_BREAKS, _PLAIN)
+        index = _INDEX.match(text, self.pos)
+        if index:
+            value, typed, self.pos = [index.group()], [index.group()], index.end()
+        while self.pos < len(text) and text[self.pos] not in breaks:
+            char, plain = text[self.pos], plain_text.match(text, self.pos)
             if plain:
                 part, self.pos = plain.group(), plain.end()
             elif char == "\\":
@@ -325,13 +422,14 @@ class _Shell:
                 quoted = _ANSI_QUOTED.match(text, self.pos)
                 part, self.pos, bare = quoted.group(1), quoted.end(), False
             else:
-                part = self._substitution(line, command)
+                part = self._substitution(line, command, False)
             value.append(part)
             typed.append(part)
         return _Word("".join(value), "".join(typed), bare) if value or not bare else None
 
-    def _expand(self, stop, line, command):
-        """Text in which only `\\`, `$` and backticks are special, up to `stop`."""
+    def _expand(self, stop, line, command, quoted=True):
+        """Text in which only `\\`, `$` and backticks are special, up to `stop`. Within
+        `${...}` a double quote is too, and a single one unless all of it is `quoted`."""
         text, parts = self.text, []
         while self.pos < len(text):
             inert, char = _INERT.match(text, self.pos), text[self.pos]
@@ -342,10 +440,15 @@ class _Shell:
                 self.pos += 1
                 break
             elif char in "$`":
-                parts.append(self._substitution(line, command))
+                parts.append(self._substitution(line, command, quoted))
             elif char == '"' and stop == "}":
                 self.pos += 1
                 parts.append(self._expand('"', line, command))
+            elif char == "'" and not quoted:
+                self.pos += 1
+                close = self._find("'")
+                parts.append(text[self.pos:close])
+                self.pos = close + 1
             elif char == "\\":
                 pair = text[self.pos:self.pos + 2]
                 self.pos += 2
@@ -355,13 +458,13 @@ class _Shell:
                 self.pos += 1
         return "".join(parts)
 
-    def _substitution(self, line, command):
+    def _substitution(self, line, command, quoted):
         """What starts with `$` or a backtick. A command in it is read, not returned."""
         if self.text[self.pos] == "`":
             quoted = _BACKTICKED.match(self.text, self.pos)
             self.pos = quoted.end()
             inner = re.sub(r"\\([$`\\])", r"\1", quoted.group(1))
-            _Shell(inner, self.pipelines).commands(line, command)
+            _Shell(inner, self).commands(line, command)
             return "$()"
         if self.text.startswith("$((", self.pos) and self._arithmetic(self.pos + 1, line, command):
             return "$(())"
@@ -371,21 +474,25 @@ class _Shell:
             return "$()"
         if self.text.startswith("${", self.pos):
             self.pos += 2
-            return "${" + self._expand("}", line, command) + "}"
+            return "${" + self._expand("}", line, command, quoted) + "}"
+        old = _OLD_ARITHMETIC.match(self.text, self.pos)
+        if old:
+            self.pos = old.end()
+            return old.group()
         self.pos += 1
         return "$"
 
     def _arithmetic(self, start, line, command):
         """Skip `((...))` at `start`, where `<<` is no heredoc. False if it is not that."""
         depth = 0
-        if self.text.startswith("((", start):
+        if self.text.startswith("((", start) and not self.powershell:
             for paren in re.compile(r"[()]").finditer(self.text, start, start + 2000):
                 depth += 1 if paren.group() == "(" else -1
                 if depth == 1 and paren.start() > start:
                     if not self.text.startswith(")", paren.end()):
                         return False
                     self.pos = paren.end() + 1
-                    _Shell(self.text[start + 2:paren.start()], self.pipelines)._expand("", line, command)
+                    _Shell(self.text[start + 2:paren.start()], self)._expand("", line, command)
                     return True
         return False
 
@@ -393,7 +500,7 @@ class _Shell:
         """Take the bodies that start on this line, so they are not read as commands."""
         heredocs, self.heredocs = self.heredocs, []
         for line, command, word, tabs in heredocs:
-            stop = re.sub(r"['\"\\]", "", word)
+            stop = re.sub(r"\$(?=['\"])|['\"\\]", "", word)
             body, joined = [], False
             while self.pos < len(self.text):
                 begin, close = self.pos, self._find("\n")
@@ -410,7 +517,7 @@ class _Shell:
                 joined = stop == word and (len(row) - len(row.rstrip("\\"))) % 2 == 1
             text = "\n".join(body)
             if stop == word:  # not quoted, so the shell expands it
-                text = _Shell(text, self.pipelines)._expand("", line, command)
+                text = _Shell(text, self)._expand("", line, command)
             command.texts.append(_Word(text))
 
 
@@ -418,9 +525,9 @@ def _base(word: str) -> str:
     return word.split("/bin/")[-1]
 
 
-def _takes_next(option: str, wrapper: str) -> bool:
-    """True if the wrapper's option has its value in the next word: `-u me`, not `-ume`."""
-    short, *long = _WRAPPERS[wrapper].split(" ")
+def _takes_next(option: str, with_value: list) -> bool:
+    """True if the option has its value in the next word: `-u me`, not `-ume`."""
+    short, *long = with_value
     if option.startswith("--"):
         return len(option) > 2 and any(name.startswith(option[2:]) for name in long)
     letter = next((i for i, char in enumerate(option) if i and char in short), 0)
@@ -439,12 +546,12 @@ def _running(words: list) -> tuple:
         if wrapper and word.startswith("-"):
             if word in _WRAPPER_RUNS_NOTHING.get(wrapper, ()):
                 return "", len(words)
-            i += _takes_next(word, wrapper)
-        elif wrapper == "git":
+            i += _takes_next(word, _WRAPPERS[wrapper])
+        elif wrapper in ("git", "direnv"):
             break
-        elif _base(word) in _WRAPPERS:  # not lower-cased: ENV starts a Dockerfile line
-            wrapper = _base(word)
-        elif not (word in _KEYWORDS or _ASSIGNMENT.match(word)
+        elif _base(word).lower() in _WRAPPERS:  # macOS finds ENV as well
+            wrapper = _base(word).lower()
+        elif not (word.lower() in _KEYWORDS or _ASSIGNMENT.match(word)
                   or wrapper == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", word)):
             break
         i += 1
@@ -457,18 +564,55 @@ def _name_and_args(command: _Command) -> tuple:
     if i == len(command.words):
         return "", []
     name = _base(command.words[i]).lower()
-    return ("git " + name if wrapper == "git" else name), command.words[i + 1:]
+    return (f"{wrapper} {name}" if wrapper in ("git", "direnv") else name), command.words[i + 1:]
+
+
+def _only_names(name: str, args: list) -> bool:
+    return name in _NAMES_ONLY and not any(_RUNS_OR_READS.match(arg) for arg in args)
+
+
+def _remote(name: str, args: list):
+    """Index in `args` of a command that runs elsewhere: `docker exec web cp a b`, `ssh host ls`."""
+    if name != "ssh" and name not in _CONTAINERS:
+        return None
+    options = _REMOTE_OPTIONS["ssh" if name == "ssh" else "exec"]
+    found, place, i = name == "ssh", False, 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return i + 1 if place else None
+        if arg.startswith("-"):
+            i += _takes_next(arg, options)
+        elif place:
+            return i
+        elif found:
+            place = True
+        elif arg == "exec":
+            found = True
+        elif arg != "compose":
+            return None
+        i += 1
+    return None
+
+
+def _script_at(args: list):
+    """Index of the script in the arguments of a shell: `-c X`, `-ce X`, `-c -- X`."""
+    i = next((i for i, arg in enumerate(args) if re.fullmatch(r"-\w*c\w*", arg)), len(args)) + 1
+    while i < len(args) and args[i].startswith(("-", "+")):
+        i += 2 if re.fullmatch(r"[-+]\w*[oO]", args[i]) else 1
+    return i if i < len(args) else None
 
 
 @functools.lru_cache(maxsize=None)  # one command can own thousands of substitutions
 def _use(command: _Command, as_words: bool) -> int:
     """What the command does with text it gets, on its input or as words."""
-    name = _name_and_args(command)[0]
+    name, args = _name_and_args(command)
     if name in _SHELLS or name in ("eval", "source", ".", "ssh"):
         return _RUN
-    if not name or name in _NAMES_ONLY or name in _MESSAGES:
+    if not name or name in _MESSAGES or _only_names(name, args):
         return _DATA
-    if name == "cat" and not as_words and _running(command.words)[0] != "xargs":
+    if (name in _FILTERS and not as_words and _running(command.words)[0] != "xargs"
+            and not any(_RUNS_OR_READS.match(arg) for arg in args)):
         return _DATA
     # `docker exec -i web sh`
     return _RUN if any(_base(word) in _SHELLS for word in command.words) else _READ
@@ -485,42 +629,55 @@ def _uses(line: _Pipeline) -> tuple:
     return line.use
 
 
-def _scripts(command: _Command, use: int) -> list:
-    """Texts that this command hands to a shell."""
+def _scripts(command: _Command, use: int, after: int) -> list:
+    """Texts that this command hands to a shell, each with what becomes of the output and
+    whether that shell runs elsewhere."""
     name, args = _name_and_args(command)
-    scripts = [" ".join(args)] if name == "eval" else []
-    if name in _SHELLS:
-        scripts += [b for a, b in zip(args, args[1:]) if re.fullmatch(r"-\w*c", a)][:1]
+    scripts = []
+    if name == "eval":  # `eval eval x` in one step, or each `eval` is a text of its own
+        words = itertools.dropwhile(lambda arg: arg in ("eval", "--"), args)
+        scripts.append((" ".join(words), after, False))
+    if name in _SHELLS and _script_at(args) is not None:
+        scripts.append((args[_script_at(args)], after, False))
+    start = _remote(name, args)
+    if start is not None:
+        words = args[start:] if name == "ssh" else map(shlex.quote, args[start:])
+        scripts.append((" ".join(words), after, True))
     if use == _RUN:
-        scripts += command.texts
+        scripts += [(text, _DATA, False) for text in command.texts]
         if name in ("echo", "printf"):  # `echo "..." | sh`
-            scripts.append(" ".join(args).replace("\\n", "\n"))
+            scripts.append((" ".join(args).replace("\\n", "\n"), _DATA, False))
     return scripts
 
 
 @functools.lru_cache(maxsize=None)
-def _commands(text: str) -> tuple:
-    """Every simple command in shell text with what becomes of its texts, also those in
-    groups, substitutions and scripts that are handed to a shell.
+def _commands(text: str, powershell: bool = False) -> tuple:
+    """Every simple command in shell text with what becomes of its texts and whether it
+    runs elsewhere, also those in groups, substitutions and scripts handed to a shell.
 
     A regex cannot tell `rm -r a && cp -f b c` from `rm -r a -f`; this can.
     """
-    shell, found = _Shell(text), []
-    shell.commands()
-    for line in shell.pipelines:
-        uses = [_uses(line)[0]]
-        for command in reversed(line):  # a text goes to the command itself and those after it
-            uses.append(max(uses[-1], _use(command, False)))
-        for command, use in zip(line, reversed(uses)):
-            found.append((command, use))
-            for script in _scripts(command, use):
-                found += _commands(script)
+    found, todo = [], [(text, _DATA, False)]
+    while todo:
+        text, output, elsewhere = todo.pop()
+        shell = _Shell(text, powershell=powershell)
+        shell.commands()
+        for line in shell.pipelines:
+            after = max(output, _uses(line)[0])
+            for command in reversed(line):  # a text goes to the command itself and those after it
+                use = max(after, _use(command, False))
+                found.append((command, use, elsewhere))
+                todo += [(script, then, elsewhere or remote)
+                         for script, then, remote in _scripts(command, use, after)]
+                after = use
     return tuple(found)
 
 
-def _dumps_environment(text: str) -> bool:
-    """True if any command in the text prints the whole environment."""
-    for command, _ in _commands(text):
+def _dumps_environment(commands: tuple) -> bool:
+    """True if any command here prints the whole environment."""
+    for command, _, elsewhere in commands:
+        if elsewhere:
+            continue
         if _running(command.words) == ("env", len(command.words)):
             return True
         name, args = _name_and_args(command)
@@ -529,39 +686,134 @@ def _dumps_environment(text: str) -> bool:
     return False
 
 
-def _shown(command: _Command, use: int) -> list:
+def _keeps_names(command: _Command) -> bool:
+    """True if a command shows no file, whatever directory or variable it is used with."""
+    name, args = _name_and_args(command)
+    return (not name or name in _HOLDS_A_NAME or _only_names(name, args)) and not command.reads
+
+
+def _prints_variables(command: _Command) -> bool:
+    """True if a command would show a variable that `source .env` has set."""
+    name, args = _name_and_args(command)
+    if name == "set":
+        return not args or not all(re.fullmatch(r"[-+][aefmuo]+|allexport|errexit|nounset|pipefail", a) for a in args)
+    if name in ("declare", "typeset", "readonly", "local", "compgen"):
+        return True
+    if name in _SHELLS and any(re.fullmatch(r"-\w*[xv]\w*", arg) for arg in args):
+        return True
+    texts = [*args, *command.texts]
+    return (_only_names(name, args) or name in _FILTERS) and any(map(_VARIABLE.search, texts))
+
+
+def _values(args: list, letters: str, long: str) -> tuple:
+    """(indexes, values) of an option that may be `-e X`, `-ne X`, `-eX`, `--long X` or `--long=X`.
+    `letters` are those that may stand before the e because they take no value."""
+    option, where, values = re.compile(rf"-[{letters}]*e|--(?:{long})(?:=|$)"), [], []
+    for i, arg in enumerate(args):
+        match = option.match(arg)
+        if match:
+            glued = match.end() < len(arg)
+            where.append(i if glued else i + 1)
+            values.append(arg[match.end():] if glued else "".join(args[i + 1:i + 2]))
+    return where, values
+
+
+def _hidden_code(name: str, args: list, operands: list) -> set:
+    """Indexes in the arguments of sed or perl that cannot show a file: the code, and the
+    files too if they are edited in place."""
+    refused, letters = (r"-[a-z0-9]*f|--file|--$", "nErsuz") if name == "sed" else (r"-\w*[fA-Z]|--", "0-9lnp")
+    if any(re.match(refused, arg) for arg in args):
+        return set()
+    files = [i for i in operands if args[i]]  # `sed -i ''` on macOS
+    code, values = _values(args, letters, "expression")
+    if code:
+        files = [i for i in files if i not in code]
+        if name == "perl" and any(map(_PERL_CODE.search, values)):
+            return set()
+    elif name == "sed":
+        code, values = files[:1], [args[i] for i in files[:1]]
+    for text in values:
+        at = 0
+        while at < len(text):  # one command at a time, so that no text is tried in every way
+            edit = _EDITS[name].match(text, at)
+            if not edit or edit.end() == at:
+                return set()
+            at = edit.end()
+    # Only before the first file: after it, `-i` is a file name to the sed of macOS.
+    if code and any(re.match(rf"-[{letters}]*i|--in-place", arg) for arg in args[:files[0] if files else None]):
+        return set(range(len(args)))
+    return set(code) if name == "sed" else set()
+
+
+def _is_mount(option: str, value: str) -> bool:
+    """True for a mount that keeps the name, `-v ~/.kube/config:/root/.kube/config`: a read
+    of that file inside is then seen as well. Also one from a file that is no secret."""
+    if not re.match(r"-v$|--(?:volume|mount)(?:=|$)", option):
+        return False
+    secret = [_names_secret(part) for part in re.split(r"[:,]", value) if len(part) > 1]
+    return sum(secret) > 1 or "mount" not in option and secret[:1] != [True]
+
+
+def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False) -> list:
     """The words and texts of a command, minus those that cannot show a file's content.
 
     `[ -f .env ] || cp .env.example .env` is how a project is set up from its template:
-    the first half only tests for the file, the second only writes it.
+    the first half only tests for the file, the second only writes it. `quiet`: no command
+    in the line shows a file. `loads`: none shows a variable, so it may `source .env`.
     """
     name, args = _name_and_args(command)
-    # In PowerShell a bracket among the arguments holds a command, so nothing after it is hidden.
-    args = args[:args.index("(")] if "(" in args else args
-    operands = [i for i, arg in enumerate(args) if not arg.startswith("-") and arg != "}"]
-    hidden = {i for i, arg in enumerate(args) if _POINTS_AT_LOGIN.match(arg)}
-    hidden.update(i + 1 for i, arg in enumerate(args) if arg == "--kubeconfig")
-    if name == "eval" or name in _NAMES_ONLY and use == _DATA:
+    operands = [i for i, arg in enumerate(args) if arg == "-" or not arg.startswith("-")]
+    hidden, remote = set(), _remote(name, args)
+    if remote is not None:  # read on its own
+        hidden.update(range(remote, len(args)))
+    prints = any(map(_PRINTS_ENV_FILE.search, args))
+    for i, arg in enumerate(args):
+        option = _POINTS_AT_FILE.match(arg)
+        if option and not (prints and arg.startswith("--env-file")):
+            hidden.add(i if option.end() < len(arg) else i + 1)
+        elif name in _CONTAINERS and _is_mount(arg, arg.partition("=")[2] or "".join(args[i + 1:i + 2])):
+            hidden.add(i if "=" in arg else i + 1)
+
+    if (name == "eval" or name in _PRINTS_NOTHING or name in _HOLDS_A_NAME and quiet
+            or _only_names(name, args) and use == _DATA or name == "npm" and args[:2] == ["pkg", "set"]):
         hidden.update(range(len(args)))
+    elif name in ("source", ".") and loads and args and _ENV_FILE.fullmatch(args[0]):
+        hidden.add(0)
     elif name in _SHELLS:  # the script is read on its own
-        hidden.update([i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-\w*c", arg)][:1])
-    elif name in _COPIES:
+        hidden.add(_script_at(args))
+    elif name in _COPIES or name in _CONTAINERS and args[:1] == ["cp"]:
         named = [i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-des\w*", arg, re.IGNORECASE)]
-        if named or not any(re.match(r"-[a-zA-Z]*t|--t", arg) for arg in args):
+        if named or name in ("rsync", "scp") or not any(re.match(r"-[a-zA-Z]*t|--t", arg) for arg in args):
             hidden.update(named or operands[1:][-1:])
-    elif name in _GREPS and not any(re.match(r"-[a-zA-Z]*[ef]|--(?:regexp|file)", arg) for arg in args):
-        hidden.update(operands[:1])  # the pattern
+    elif name in _GREPS:
+        # In rg, -r and -E take a value.
+        patterns, _ = _values(args, "abchilnoqsvwxzFGHILPUV" + "rRE" * (name != "rg"), "reg(?:exp|ex|e)?")
+        if not patterns and not any(re.match(r"-[a-zA-Z]*f|--file", arg) for arg in args):
+            patterns = operands[:1]
+        hidden.update(patterns)
+    elif name in _EDITS:
+        hidden.update(_hidden_code(name, args, operands))
+    elif name == "curl":
+        hidden.update(i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-[a-zA-Z]*o|--output", arg))
     elif name in _MESSAGES:
         for i, arg in enumerate(args):
             option = _MESSAGES[name].match(arg)
             if option:
                 hidden.add(i + 1 if option.end() == len(arg) else i)
+            elif arg in ("-f", "--raw-field") and re.match(r"\w+=", "".join(args[i + 1:i + 2])):
+                hidden.add(i + 1)  # `gh api -f body=...`
 
     first = _running(command.words)[1] + 1
     shown = [word for i, word in enumerate(command.words, -first)
-             if i not in hidden and not (i < 0 and _POINTS_AT_LOGIN.match(word))]
+             if i not in hidden and not (i < 0 and _POINTS_AT_FILE.match(word))]
     # What is written is not shown, but the last word before it is not the end of the line.
     return shown + command.reads + [_Word(">")] * bool(command.writes) + command.texts * (use == _READ)
+
+
+def _all_shown(commands: tuple) -> list:
+    quiet = all(_keeps_names(command) for command, _, _ in commands)
+    loads = not any(_prints_variables(command) for command, _, _ in commands)
+    return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads)]
 
 
 def _names_secret(text: str) -> bool:
@@ -605,22 +857,31 @@ def is_secret_access(tool_name: str, tool_input: dict) -> bool:
         texts = [raw, _normalize(raw)]
         if any(_echoes_secret(text) or any(p.search(text) for p in ENV_DUMP) for text in texts):
             return True
-        if _dumps_environment(command):
-            return True
         # Beside a template, only the words can tell a real env file that is read
         # from one that is set up.
         if not _TEMPLATE.search(raw) and any(SECRET_PATH.search(text) for text in texts):
             return True
-        shown = [word for item in _commands(command) for word in _shown(*item)]
+        commands = _read(tool_name, command)
+        if _dumps_environment(commands):
+            return True
+        shown = _all_shown(commands)
         return (_names_secret(" ".join(shown).replace("\\", "/"))
                 or _names_secret(" ".join(word.typed for word in shown).replace("\\", "/")))
 
     return False
 
 
-def _has_recursive_force_rm(text: str) -> bool:
+def _read(tool_name: str, command: str) -> tuple:
+    """The commands in what the tool was given."""
+    _Shell.allow(command)
+    if tool_name == "PowerShell":
+        return _commands(_powershell_as_shell(command), True)
+    return _commands(command)
+
+
+def _has_recursive_force_rm(commands: tuple, given: str) -> bool:
     """True if one `rm` gets both flags: together, apart, long, short or quoted."""
-    for command, use in _commands(text):
+    for command, use, _ in commands:
         flags, found = None, False  # flags of the rm being read, None outside of one
         for word in command.words:
             if word.rsplit("/", 1)[-1].lower() == "rm" and flags is None:
@@ -635,52 +896,73 @@ def _has_recursive_force_rm(text: str) -> bool:
                 flags += "r" * "--recursive".startswith(word) + "f" * "--force".startswith(word)
             if flags and "r" in flags and "f" in flags:
                 return True
-        # A command handed over as one string: `ssh host "rm -r -f x"`.
+        # A command handed over as one string: `watch "rm -r -f x"`.
         for word in _shown(command, use):
-            if word != text and re.search(r"\s", word) and _has_recursive_force_rm(word):
+            if word != given and re.search(r"\s", word) and _has_recursive_force_rm(_commands(word), word):
                 return True
     return False
+
+
+def _names_joined_rm(command: str) -> bool:
+    """True if the text holds an rm with joined flags. It also sees one that is not a
+    shell word, such as ["rm", "-rf", path] in a script."""
+    after_rm = re.split(r"\brm\b", " ".join(command.lower().split()), maxsplit=1)[1:]
+    return any(
+        re.search(r"-(?=[a-z]*r)(?=[a-z]*f)", text) or ("--recursive" in text and "--force" in text)
+        for text in after_rm
+    )
 
 
 def is_dangerous_rm(tool_name: str, tool_input: dict) -> bool:
     """True if a shell command is a recursive-force delete (rm -rf and variants)."""
     if tool_name not in ("Bash", "PowerShell"):
         return False
-    raw = str(tool_input.get("command", ""))
-    # The text match stays beside the parsed one: it also sees an rm that is not a
-    # shell word, such as ["rm", "-rf", path] in a script.
-    after_rm = re.split(r"\brm\b", " ".join(raw.lower().split()), maxsplit=1)[1:]
-    return any(
-        re.search(r"-(?=[a-z]*r)(?=[a-z]*f)", text) or ("--recursive" in text and "--force" in text)
-        for text in after_rm
-    ) or _has_recursive_force_rm(raw)
+    command = str(tool_input.get("command", ""))
+    return _names_joined_rm(command) or _has_recursive_force_rm(_read(tool_name, command), command)
+
+
+def _give_up() -> None:
+    """Refuse a command that takes too long to read. Runs in a thread of its own."""
+    os.write(2, b"BLOCKED: this command takes too long to check. Split it into smaller ones.\n")
+    os._exit(2)
 
 
 def main() -> None:
+    timer = threading.Timer(GIVE_UP_AFTER, _give_up)
+    timer.daemon = True
     try:
+        try:
+            timer.start()
+        except RuntimeError:  # no thread to be had: check without the limit
+            pass
         data = json.load(sys.stdin)
         tool_name = data.get("tool_name", "")
         tool_input = data.get("tool_input", {}) or {}
+
+        # is_dangerous_rm comes first: its plain text check is quick, and must not be
+        # lost to an error in the longer one.
+        if is_dangerous_rm(tool_name, tool_input):
+            print(BLOCKED_RM_MESSAGE, file=sys.stderr)
+            sys.exit(2)
 
         if is_secret_access(tool_name, tool_input):
             # exit 2 = block the tool; stderr goes back to the agent as the reason.
             print(BLOCKED_ENV_MESSAGE, file=sys.stderr)
             sys.exit(2)
 
-        if is_dangerous_rm(tool_name, tool_input):
-            print(BLOCKED_RM_MESSAGE, file=sys.stderr)
-            sys.exit(2)
-
         sys.exit(0)  # allow
 
     except RecursionError:
-        # Brackets nested hundreds deep: no ordinary command, and not one we can read.
+        # Nested hundreds deep: no ordinary command, and not one we can read.
         print("BLOCKED: this command is nested too deeply to check.", file=sys.stderr)
         sys.exit(2)
 
     except Exception:
         # Fail open - never let a hook error stop the agent from working.
         sys.exit(0)
+
+    finally:
+        timer.cancel()
 
 
 if __name__ == "__main__":
