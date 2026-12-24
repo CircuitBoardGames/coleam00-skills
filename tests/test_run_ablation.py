@@ -1135,10 +1135,12 @@ SETTINGS = {"permissions": {"allow": ["Read"]}, "hooks": {"Stop": [{"hooks": [{"
 NEW_HOOK = {**SETTINGS, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "new"}]}]}}
 
 
-def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: str = "", encoding: str = "utf-8") -> Path:
-    """A patch that takes the committed settings.json from `was` to `now`; None is no file."""
+def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: str = "", encoding: str = "utf-8",
+                    name: str = "settings.json") -> Path:
+    """A patch that takes the committed settings file from `was` to `now`; None is no file."""
     root, patch = _committed_repo(tmp_path), tmp_path / "settings.patch"
-    file = root / ".claude/settings.json"
+    ra.git(["config", "core.excludesFile", os.devnull], root)    # one that hides settings.local.json is common
+    file = root / ".claude" / name
     file.parent.mkdir()
     for settings in (was, now):
         file.unlink(missing_ok=True)
@@ -1161,6 +1163,12 @@ def test_a_patch_to_a_hook_is_refused_under_no_hooks(tmp_path, was, now, more):
     """Before the fix two arms were paid for that both ran no hook, so the new one was never tested."""
     out = _patched_dry_run(tmp_path, _settings_patch(tmp_path, was, now, more), "--no-hooks")
     assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.json" in out.stderr, out
+
+
+def test_a_patch_to_a_hook_in_settings_local_json_is_refused_too__control(tmp_path):
+    """PASSES ON BASE: --no-hooks turns the hooks of both files off."""
+    out = _patched_dry_run(tmp_path, _settings_patch(tmp_path, SETTINGS, NEW_HOOK, name="settings.local.json"), "--no-hooks")
+    assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.local.json" in out.stderr, out
 
 
 @pytest.mark.parametrize("where, encoding", [("a:b", "utf-8"), ("ab", "utf-8-sig")], ids=["colon-in-the-path", "bom"])

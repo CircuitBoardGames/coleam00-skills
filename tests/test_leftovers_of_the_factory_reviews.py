@@ -340,6 +340,17 @@ def test_a_deploy_prunes_its_own_old_builds_and_nothing_else(repo):  # noqa: F81
 
 
 @needs_bwrap
+def test_an_old_build_with_a_space_in_its_name_goes_and_src_stays__control(repo):  # noqa: F811
+    """PASSES ON BASE: `a src` with its own name in BUILD_SHA counts as a build. Without quotes rm would take `src`."""
+    _write(repo.root / "src/app.py", "x = 1\n")
+    for n, name in enumerate(["a src", *(f"{n:07x}" for n in range(8))]):
+        _write(repo.root / f"builds/{name}/BUILD_SHA", f"{name}\n")
+        os.utime(repo.root / f"builds/{name}", (n + 1000, n + 1000))
+    rc, out = repo.sh("bash", "factory/deploy.sh", FACTORY_HEALTH_CMD="echo UP", FACTORY_HEALTH_MARKERS="UP")
+    assert rc == 0 and not (repo.root / "builds/a src").exists() and (repo.root / "src/app.py").exists(), out
+
+
+@needs_bwrap
 def test_a_build_that_was_refused_counts_as_one_of_its_own(repo):  # noqa: F811
     """BUILD_SHA was written last, so nothing would ever prune what a full disk or a refusal left behind."""
     rc, out = repo.sh("bash", "factory/deploy.sh", FACTORY_BUILD_INCLUDE="nothing-here")
@@ -395,4 +406,17 @@ def test_a_stop_file_named_by_way_of_a_link_is_the_factorys(repo, tmp_path, link
     repo.commit("work")
     _git(repo.root, "checkout", "-q", "main")
     rc, out = repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work", FACTORY_STOP_FILE=f"{tmp_path}/{stop}")
+    assert rc == 1 and "ops/HALT: the factory's own state" in out, out
+
+
+@needs_bwrap
+def test_a_stop_file_is_found_when_the_factory_is_started_by_way_of_a_link__control(repo, tmp_path):  # noqa: F811
+    """PASSES ON BASE: the setting has the real path here, and the factory's own is the one with the link in it."""
+    (tmp_path / "link").symlink_to(repo.root)
+    _git(repo.root, "checkout", "-q", "-b", "work")
+    _write(repo.root / "ops/HALT", "x\n")
+    repo.commit("work")
+    _git(repo.root, "checkout", "-q", "main")
+    rc, out = repo.sh("python", f"{tmp_path}/link/factory/guard.py", "--base", "main", "--head", "work",
+                      FACTORY_STOP_FILE=f"{repo.root}/ops/HALT")
     assert rc == 1 and "ops/HALT: the factory's own state" in out, out

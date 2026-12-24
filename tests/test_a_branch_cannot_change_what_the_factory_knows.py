@@ -101,9 +101,10 @@ def test_a_branch_may_write_down_an_open_decision__control(repo, was, now):  # n
 @pytest.mark.parametrize("name, env", [
     ("issues/views.md", {"FACTORY_BACKEND": "github"}), ("issues/0001/screen.txt", {}), ("issues/0001/notes.md", {}),
     ("factory-tests/out/app.log", {}), ("src/issues/list.md", {}),
-    ("docs/factory.log.md", {}), ("src/builds/x.py", {})])
+    ("docs/factory.log.md", {}), ("src/builds/x.py", {}), (".factory/runs/.gitkeep", {})])
 def test_ordinary_files_with_such_names_pass__control(repo, name, env):  # noqa: F811
-    """PASSES ON BASE: on GitHub the issues are not files, and `issues` is a directory like any other."""
+    """PASSES ON BASE: on GitHub the issues are not files, and `issues` is a directory like any other. What stands in
+    `.factory/runs/` is for tripwire.py to refuse, and it lets a .gitkeep pass."""
     rc, out = _guard(repo, lambda: _put(repo, name), **env)
     assert rc == 0 and "PROTECTED_OK" in out, out
 
@@ -200,6 +201,15 @@ def test_a_record_that_the_runner_refuses_does_not_get_into_the_queue(repo, was,
     assert repo.sh("python", "factory/state.py", "next") == (0, "triage\tissues/0002-widget.md\n")
 
 
+def test_a_record_that_an_earlier_lap_left_is_not_this_laps__control(repo):  # noqa: F811
+    """PASSES ON BASE: a refused one stays beside the queue, and a review node that writes none must not get it in."""
+    _put(repo, ".factory/prs/0001-widget.md.new", "---\nissue: issues/0001-widget.md\ntitle: old\nstate: open\nbranch: b\n---\nb\n")
+    repo.agent.write_text(AGENT.replace('/pr.md"', '/elsewhere.md"'))
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md")
+    assert rc == 3 and "the review node wrote no PR record" in out, out
+    assert not (repo.root / ".factory/prs/0001-widget.md").exists(), out
+
+
 # ------------------------------------------------------------------ what the pre-flight of every later lap asks
 def _ignores(r, change):
     """An open PR whose .gitignore is `change` of main's."""
@@ -223,6 +233,14 @@ def test_a_branch_that_stops_ignoring_a_secret_goes_to_a_human(repo):  # noqa: F
 def test_a_branch_that_ignores_one_more_file_is_validated__control(repo):  # noqa: F811
     """PASSES ON BASE: a .gitignore is an ordinary file as long as the secrets stay in it."""
     rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "dist/\n"))
+    assert rc == 0 and "CHANGES_REQUESTED" in out, out
+
+
+def test_a_line_that_only_your_own_gitignore_has_parks_no_pr__control(repo):  # noqa: F811
+    """PASSES ON BASE: not committed yet, so no branch has it, and this one changed nothing that decides it."""
+    pr = _open(repo)
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + ".npmrc\n")
+    rc, out = repo.flow("validate-pr", pr, FACTORY_SECRET_FILES=".env .npmrc")
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
 
 
