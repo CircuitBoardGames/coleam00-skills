@@ -25,6 +25,7 @@ from test_small_points_of_the_third_review import _pnpm, _write
 # ------------------------------------------------------------------ a cache that shares files with what is installed
 @needs_bwrap
 def test_a_pnpm_store_of_its_own_is_granted_beside_a_linked_command(at_home):  # noqa: F811
+    """PASSES ON BASE: main grants it too; 8e0af94, earlier on this branch, refused it."""
     r = at_home
     _, env = _pnpm(r, link=True)
     store = r.home / "factory-store"
@@ -104,7 +105,7 @@ def test_a_cache_beside_such_a_path_is_still_granted__control(at_home):  # noqa:
 
 @needs_bwrap
 def test_a_quoted_home_is_not_read_as_the_home_itself(at_home):  # noqa: F811
-    """Then every link in the home was `a command`."""
+    """PASSES ON BASE: main follows no links; at 43d5791 every link in the home was `a command`."""
     r = at_home
     (r.home / "disk/npm").mkdir(parents=True)
     (r.home / ".npm").symlink_to(r.home / "disk/npm")
@@ -156,6 +157,7 @@ REQUIREMENTS = ["dev-requirements.txt", "backend/requirements/prod.txt", "pip-co
 
 @pytest.mark.parametrize("name", [*REQUIREMENTS, "meson_options.txt", "runtime.txt", "go.mod", "src/app.nix"])
 def test_a_text_file_that_gets_a_nul_byte_is_still_source_code(branch, name):  # noqa: F811
+    """PASSES ON BASE: all but go.mod and app.nix, which main lets through; 8e0af94 let all of them through."""
     branch.write(name, b"flask==3.0\n")
     branch.commit("base file")
     rc, out = branch.guard(lambda: branch.write(name, b"flask==3.0\nevil-package==6.6.6\n# \0\n"))
@@ -182,6 +184,7 @@ def test_an_empty_file_was_no_text(branch):  # noqa: F811
 
 @pytest.mark.parametrize("name", REQUIREMENTS)
 def test_a_new_requirements_file_is_source_code_by_its_name(branch, name):  # noqa: F811
+    """PASSES ON BASE: main refuses them too; 8e0af94, earlier on this branch, let them through."""
     rc, out = branch.guard(lambda: branch.write(name, b"evil-package==6.6.6\n# \0\n"))
     assert rc == 1 and f"{name}: source code with a NUL byte in it" in out, out
 
@@ -203,7 +206,7 @@ def test_a_script_that_loses_its_first_line_is_still_source_code(branch):  # noq
 
 @pytest.mark.parametrize("to_link", [True, False], ids=["file-to-link", "link-to-file"])
 def test_a_binary_file_that_becomes_a_link_is_listed(branch, to_link):  # noqa: F811
-    """`link-to-file` PASSES ON BASE."""
+    """PASSES ON BASE: main lists both; 8e0af94, earlier on this branch, listed neither."""
     def put(link):                                                      # the same blob, in another mode
         (branch.root / "tool.bin").unlink(missing_ok=True)
         (branch.root / "tool.bin").symlink_to("some/target") if link else branch.write("tool.bin", b"some/target")
@@ -220,7 +223,7 @@ def test_a_binary_file_that_becomes_a_link_is_listed(branch, to_link):  # noqa: 
                                               (3, "x", False), (4, "0", True)],
                          ids=["below", "at-3", "above", "set-to-4", "set-to-1", "a-word-is-3", "0-is-no-limit"])
 def test_new_work_stops_while_too_many_prs_wait(held, dial, state, n, limit, starts):  # noqa: F811
-    """The cases that start work PASS ON BASE."""
+    """PASSES ON BASE: only the cases at level 2 that start work; the others fail there."""
     for i in range(n):
         held.record(state, issue=f"issues/001{i}-x.md", pr=f".factory/prs/001{i}-x.md")
     rc, out = held.sh("bash", "factory/orchestrator.sh", "--dry-run", FACTORY_AUTONOMY=dial,
@@ -233,7 +236,7 @@ def test_new_work_stops_while_too_many_prs_wait(held, dial, state, n, limit, sta
 @pytest.mark.parametrize("pr, starts", [({"headRefName": "dependabot/21"}, True), ({"isCrossRepository": True}, True), ({}, False)],
                          ids=["a-bots", "a-forks", "the-factorys"])
 def test_only_prs_of_the_factory_are_counted(live, pr, starts):  # noqa: F811
-    """`the-factorys` PASSES ON BASE. The branch of a fork may be called factory/issue-3 too."""
+    """PASSES ON BASE: only `the-factorys`. The branch of a fork may be called factory/issue-3 too."""
     live.pr.update(labels=[], **pr)
     rc, out, _ = live.does("bash", "factory/orchestrator.sh", "--dry-run", FACTORY_AUTONOMY="1", FACTORY_MAX_OPEN_PRS="1")
     assert "HOLD validate-pr gh:pr:7" in out and ("would dispatch: implement-issue gh:issue:5" in out) is starts, out
