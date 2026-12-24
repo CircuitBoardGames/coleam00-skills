@@ -359,9 +359,10 @@ does not take it back.
   `FACTORY_NOTIFY_CMD`, is read for the paths it names and no further.
 - **A lap knows the `PATH` of its own shell, and for the others it goes by what is usual.** It refuses a
   cache that holds one of the places where tools put commands in a home (`COMMANDS` in `isolation.py`), or
-  what a line about `PATH` in your shells' startup files names, or a file those load. A directory of
-  commands that is on `PATH` only by way of a variable, or in another program's settings, is not found: do
-  not name one as a cache. A pnpm store or uv cache is refused when a file in it is, by a hard link, also one of
+  what a line about `PATH` in your shells' startup files names, or a file those load, also by way of a variable
+  that one of those files sets. If none sets it, a cache is refused when it holds what the line names after the
+  variable: write the path out there, or name another cache. A directory that only the output of a command or another
+  program's settings name is not found: do not name one as a cache. A pnpm store or uv cache is refused when a file in it is, by a hard link, also one of
   the commands pnpm installed for you, a module of the Python that runs the factory, or a file the runner starts,
   such as the agent: use one of its own (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache
   are not looked at: the modules an agent loads beside itself, a plain file on your PATH that shares its content

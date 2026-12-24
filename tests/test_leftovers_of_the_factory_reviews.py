@@ -117,3 +117,36 @@ def test_a_merge_state_that_github_works_out_later_merges_what_was_validated(qui
     out, calls = _next(quick)
     assert _merges(calls) and "MERGED branch=" in out, out
     assert not (quick.root / ".factory/validated/gh-pr-7.requeues").exists(), "it counts against the next one"
+
+
+# ------------------------------------------------------------------ startup files
+@needs_bwrap
+@pytest.mark.parametrize("files, says", [
+    ({".zshrc": '. "${A:-${XDG_CACHE_HOME:-$HOME/.cache}}/zsh/init.zsh"\n'}, "names"),
+    ({".bashrc": 'export C="$HOME/.cache"\nD=$C/zsh\nexport PATH="$D/bin:$PATH"\n'}, "names"),
+    ({".bashrc": "D=${C}/zsh\n. $D/init.zsh\n", ".zshenv": "C=~/.cache\n"}, "names"),
+    ({".bashrc": 'export C="$([ -z "${X-}" ] && printf %s "${HOME}/.cache" || printf %s "${X}/c")"\n'
+                 '[ -s "$C/zsh/nvm.sh" ] && \\. "$C/zsh/nvm.sh"\n'}, "names"),
+    ({".config/fish/config.fish": 'set -gx C "$HOME/.cache/zsh"\nfish_add_path $C/bin\n'}, "names"),
+    ({".zshrc": "source $C/zsh/init.zsh\n", ".cache/zsh/init.zsh": ""}, "may name by $C, which no startup file sets"),
+], ids=["default-in-a-default", "variable", "other-file", "as-nvm-writes-it", "fish", "set-nowhere"])
+def test_a_cache_that_a_startup_file_names_by_a_variable_is_refused(at_home, files, says):  # noqa: F811
+    r = at_home
+    (r.home / ".cache/zsh").mkdir(parents=True)
+    for name, text in files.items():
+        _write(r.home / name, text)
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.cache/zsh")
+    assert says in said and f"{r.home}/.cache/zsh/" in said, said
+
+
+@needs_bwrap
+def test_ordinary_startup_files_refuse_no_ordinary_cache__control(at_home):  # noqa: F811
+    """PASSES ON BASE: variables that are set nowhere, to a command's output, or by way of themselves."""
+    r = at_home
+    _write(r.home / ".bashrc", 'for i in /etc/profile.d/*.sh; do . "$i"; done\nexport PATH="$GEM_HOME/bin:$PATH"\n'
+           'B=$(brew --prefix)\n. "$B/etc/x.sh"\n. "$ZDOTDIR/.zshrc"\nexport A=$A/x:$A/y\nexport NPM=~/.npm\n'
+           'export BUN="$HOME/.bun"\nexport PATH=$BUN/bin:$PATH\neval "$(tool init "${SHELL##*/}")"\n' + "A=$A/x:$A/y\n" * 40)
+    for name in (".npm/_cacache/x", ".cache/pre-commit/x", ".bun/install/cache/x"):
+        _write(r.home / name)
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.npm ~/.cache/pre-commit ~/.bun/install/cache")
+    assert "sandbox" in said, said

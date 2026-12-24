@@ -169,13 +169,26 @@ STARTUP = """
 """.split()
 
 
-def paths_in(text: str, ends: str = "") -> list[str]:
-    """The absolute paths a piece of shell names. Of its variables HOME and nothing else is filled in: a
-    wrapper's $PWD is wherever this node happens to start. `${NAME:-default}` is read as its default. A
-    character of `ends` ends a path too."""
+# `$NAME`, `${NAME}` or `${NAME:-default}`, and what follows it up to the next variable.
+VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?::?[-=]([^{}]*))?\})([^\s'\"`;|&<>(){}:$]*)")
+# `NAME=value`, `${NAME:=value}`, or fish's `set -gx NAME value`. A value is one word, with the quotes in it.
+ASSIGNED = re.compile(r"""(?:\bset\s+(?:-\w+\s+)*|(?=\w+[:+]?=))(\w+)(?:[:+]?=|\s+)((?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'])+)""")
+
+
+def paths_in(text: str, ends: str = "", known: dict | None = None, unknown: list | None = None) -> list[str]:
+    """The absolute paths a piece of shell names. Of its variables HOME is filled in, and what `known` has values
+    for: a wrapper's $PWD is wherever this node happens to start. `${NAME:-default}` is read as its default too.
+    A character of `ends` ends a path too. `unknown` gets the others: the name, and what follows it."""
+    def fill(m):
+        name, rest = m[1] or m[2], m[4]
+        values = [*(known or {}).get(name, ()), *(m[3] or "").split()]
+        if not values and unknown is not None:
+            unknown.append((name, rest))
+        return " ".join(v + rest for v in values) or rest
     text = text.replace("\0", "")            # a shell skips it, and no path can have one
     text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", text)
-    text = re.sub(r"\$\{\w+:?[-=]([^{}]*)\}", r"\1", text)
+    while VARIABLE.search(text):             # a default in a default: from the inside out. No value has a `$` in it
+        text = VARIABLE.sub(fill, text)
     return [os.path.expanduser(p) for p in re.findall(rf"(?:~|(?<![\w.])/)[^\s'\"`;|&<>(){{}}{ends}]*", text)]
 
 
@@ -195,14 +208,26 @@ def other_shells() -> list[tuple[str, str, bool]]:
     top = os.path.expanduser("~")
     out = [("a place for commands,", p, False) for n in COMMANDS
            for p in (glob.glob(os.path.join(glob.escape(top), n)) if "*" in n else [os.path.join(top, n)])]
+    files, known = {}, {}
     for f in (f for n in STARTUP for f in glob.glob(os.path.expanduser(n))):
         with contextlib.suppress(OSError):
-            lines = [line for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines()
-                     if re.search(r"\bPATH\b|\bpath\s*\+?=|fish_add_path|\beval\b|(^|[\s;&])(\\?\.|source)\s", line)
-                     and not line.lstrip().startswith("#")]
-            # Without its quotes: in "$HOME"/x they are inside the path.
-            text = re.sub("['\"]", "", "\n".join(lines))
-            out += [(f"what {f} names,", p, False) for p in paths_in(text, ends=":")]
+            files[f] = [line for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines()
+                        if not line.lstrip().startswith("#")]
+    # What each variable may be, in whichever file it is set. Twice, for one that is set by way of a later one.
+    for name, value in [m for _ in range(2) for lines in files.values() for m in ASSIGNED.findall("\n".join(lines))]:
+        values = known.setdefault(name, {})
+        if len(values) < 50:                 # `A=$A/x:$A/y`, line after line, would double them each time
+            values.update((p, 1) for p in paths_in(re.sub("['\"]", "", value), ":", known) if "$" not in p)
+    for f, lines in files.items():
+        lines = [line for line in lines if
+                 re.search(r"\bPATH\b|\bpath\s*\+?=|fish_add_path|\beval\b|(^|[\s;&])(\\?\.|source)\s", line)]
+        # Without its quotes: in "$HOME"/x they are inside the path.
+        text, unknown = re.sub("['\"]", "", "\n".join(lines)), []
+        out += [(f"what {f} names,", p, False) for p in paths_in(text, ":", known, unknown)]
+        # A variable that none of them sets may lead anywhere. To a grant, if what follows it is there.
+        out += [(f"what {f} may name by ${name}, which no startup file sets to a path,", f"{at}{rest}", False)
+                for name, rest in dict.fromkeys(unknown) if rest.startswith("/") and rest.strip("/.")
+                for g in listed("FACTORY_SANDBOX_WRITE") for at in (g, *g.parents[:-1]) if os.path.lexists(f"{at}{rest}")]
     return out + links_in(p for _, p, _ in out)
 
 
