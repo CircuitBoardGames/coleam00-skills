@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -511,6 +512,27 @@ def test_a_cache_hook_without_output_is_reported_with_its_command_and_its_variab
     names = out.stderr.split("given only ")[1].split("):")[0].split(", ")
     assert {"CLAUDE_PROJECT_DIR", "PATH"} <= set(names) and "MY_DEPLOY_LOGIN" not in names, names
     assert "(25 characters)\n    | " + r"'false # \x1b[2K cache-inject'" in out.stderr and "\x1b" not in out.stderr
+
+
+def test_a_cache_hook_that_never_ends_is_a_message_not_a_traceback(tmp_path, monkeypatch, capsys):
+    """The 120 s are cut to a fraction of one; the stand-in for a session would leave a file."""
+    root = _repo_with_hooks(tmp_path, ["exec sleep 20 # \x1b[2K cache-inject"])
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: real(
+        *a, **{**kw, **({"timeout": 0.3} if kw.get("timeout") == 120 else {})}))
+    monkeypatch.setattr(sys, "argv", ["run_ablation.py", str(root), "--task-file", str(task), "--runs", "1",
+                                      "--strip-surface", "caches", "--run-cache-hooks", "--runner",
+                                      f"touch {tmp_path / 'session'}", "--out", str(tmp_path / "out")])
+    assert ra.main() == 2
+    said = capsys.readouterr().err
+    assert "cache hook 1 did not end within 0.3 s and was stopped" in said and _command_in(said).startswith("exec sleep 20"), said
+    assert "\x1b" not in said
+    assert not (tmp_path / "session").exists() and not list(temp.iterdir())      # no session, no tree left
 
 
 @pytest.mark.parametrize("settings, says", [

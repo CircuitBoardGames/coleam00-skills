@@ -201,8 +201,13 @@ def snapshot_cache_hooks(root: Path, commands: list[str], outdir: Path) -> list[
     event = json.dumps({"hook_event_name": "SessionStart", "source": "startup"})
     snaps = []
     for n, command in enumerate(commands, 1):
-        out = subprocess.run(command, shell=True, cwd=str(root), env=env, input=event,
-                             capture_output=True, text=True, timeout=120)
+        try:
+            out = subprocess.run(command, shell=True, cwd=str(root), env=env, input=event,
+                                 capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"cache hook {n} did not end within {e.timeout:g} s and was stopped; a program it "
+                               "started may still run. No session was started. Its command: "
+                               + "\n".join(shown(command))) from e
         if out.returncode or not out.stdout.strip():
             raise RuntimeError(f"cache hook {n} gave no output (exit {out.returncode}; it was given "
                                f"only {', '.join(sorted(env))}): " + "\n".join(shown(command)))
