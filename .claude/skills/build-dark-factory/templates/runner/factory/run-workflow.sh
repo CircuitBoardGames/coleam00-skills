@@ -850,6 +850,11 @@ case "$WORKFLOW" in
     refuse_unfiltered_files "$WT"
     git -C "$WT" add -A
     git -C "$WT" commit -q -m "fix: address validator findings (attempt $((ATTEMPTS + 1))) (#$ISSUE_NUM)"
+    # Before the push, as in implement-issue. The next validation refuses it too, but then it is on origin: a node
+    # that adds `*.key filter=git-crypt` and a key in one lap, for example. .gitattributes is a protected file.
+    python factory/guard.py --base "$BASE" --head "$BRANCH" \
+      || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
+           escalate "protected-path guard failed on the fix (FACTORY_RULES.md 6.1) - it is in the local branch $BRANCH and was not pushed"; }
     if [ "$GH" -eq 1 ]; then
       # From the root checkout: nothing that uses your credentials starts in a node's tree.
       git push -q origin "$BRANCH" || escalate "could not push the fix"

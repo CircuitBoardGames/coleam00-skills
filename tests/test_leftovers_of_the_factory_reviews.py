@@ -174,3 +174,15 @@ def test_commands_that_share_a_file_with_each_other_are_no_matter__control(at_ho
     _command(at_home, ".cargo/bin/cargo", ".cargo/bin/rustc")
     _write(at_home.home / ".cargo/registry/x")
     assert "sandbox" in _settings(at_home, at_home.tree(), FACTORY_SANDBOX_WRITE="~/.cargo/registry")
+
+
+# ------------------------------------------------------------------ a git filter that a node adds itself
+@needs_bwrap
+def test_a_fix_that_adds_a_filter_and_a_file_for_it_is_not_pushed(quick):  # noqa: F811
+    _write(quick.root / ".factory/findings/gh-pr-7.json", "{}\n")
+    quick.label("needs-fix")
+    evil = "open('.gitattributes', 'w').write('*.key filter=git-crypt\\n')\nopen('a.key', 'w').write('MADE-UP')\n"
+    rc, out, _ = quick.does("bash", "factory/run-workflow.sh", "fix-pr", "gh:pr:7", NODE_EVIL=evil)
+    assert "NODE_OK fix" in out and "a.key" not in quick.files(), out
+    assert rc == 3 and "protected-path guard failed on the fix" in out, out
+    assert quick.labels_now() == ["factory:needs-human"] and not list((quick.root / ".worktrees").glob("*")), out

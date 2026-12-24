@@ -181,7 +181,9 @@ jail like the gate's; only `fetch` and `push` run outside, from the root checkou
 runner does not use **Git LFS**, any other filter, or signed commits. The pre-flight names the filters
 your attributes ask for (`GIT_FILTERS_OFF`), and a lap that changed a file whose filter is `required`, or
 has `crypt` in its name, commits nothing and ends at `needs-human`: Git LFS sets `required`, so nodes
-can work beside assets and not on them. Another filter that encrypts, such as `sops` or `age`, is recognised
+can work beside assets and not on them. A filter that a node asks for in a `.gitattributes` of its own is not looked
+at there: that file is protected, so `guard.py` refuses the commit, and neither a new branch nor a fix is pushed.
+Another filter that encrypts, such as `sops` or `age`, is recognised
 only by `required`: set `filter.<name>.required` to true in your git configuration, or a node's new secret is
 committed in plain text. A branch that adds a
 submodule is refused by `guard.py`. A repository in a git-ignored directory ends the lap as well,
