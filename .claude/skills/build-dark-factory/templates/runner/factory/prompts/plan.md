@@ -63,8 +63,10 @@ nine-file one.
 The implement node runs these and has nothing else to go on.
 
 **The observability task.** If this change introduces any value that moves as a
-consequence of use, exposing it on the state readout and asserting it end to end is
+consequence of use, exposing it on the state readout and asserting it in the normal tests is
 **part of this change**, not follow-up work (`FACTORY_RULES.md` §9). Write it as a task.
+The end-to-end step in `harness/` is a protected path: write that one as a proposal in the
+plan body for a human to apply.
 A plan that adds a dynamic value without adding its observable is incomplete and the
 gate will not catch it - this is the one hole in the harness that only a plan can close.
 

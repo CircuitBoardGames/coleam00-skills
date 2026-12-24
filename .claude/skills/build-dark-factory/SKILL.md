@@ -462,7 +462,7 @@ the bottleneck they were trying to remove. Everything difficult in this build ex
 earn level 3, so building for anything less means doing the hard part and not using it.
 
 Levels 0 to 2 are **stages on the way**, not destinations. Ship them in order, prove a lap
-at each, and keep going to 3. The dial is enforced in `orchestrator.sh` and
+at each, and keep going to 3. The dial is enforced in `orchestrator.sh` and `gate.sh`, and
 `factory_doctor` blocks 3 outright until a holdout exists, so "build for 3" cannot turn
 into "switch on 3" before the evidence is there.
 
@@ -624,8 +624,9 @@ the stop button on purpose. Every item on it broke a real factory. You can have 
 perfect components and a machine that has never completed a lap because line endings were
 rewritten on checkout.
 
-The dial itself is already enforced in the runner: `orchestrator.sh` reads
-`FACTORY_AUTONOMY` and refuses each action below its level, so raising it is a deliberate
+The dial itself is already enforced in the runner: `orchestrator.sh` and `gate.sh` read
+`FACTORY_AUTONOMY` and refuse each action below its level (at 2 a passed PR waits for you and
+the queue goes on without it), so raising it is a deliberate
 act rather than a note in a file.
 
 **Say this out loud, because almost everyone arrives with the wrong model: nothing

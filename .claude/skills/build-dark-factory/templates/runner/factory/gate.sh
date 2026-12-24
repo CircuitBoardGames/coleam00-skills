@@ -95,9 +95,11 @@ fi
 # "APP_STARTED absent - the app never started": true, and about four steps downstream of
 # the cause. An unattended system that misnames its own failure sends whoever reads the
 # log at 3am to the wrong file, and that is most of the cost of a failure nobody watched.
-FAILED_STEP="$(grep -oE 'GATE_FAILED: [a-z0-9_]+' "$LOG" | tail -1 | cut -d' ' -f2 || true)"
+# `grep -a`, here and at every other read of this log: one NUL byte makes it binary to grep, and then
+# `-q` still finds a marker while `-o` prints nothing, so a failure that is named here went unseen.
+FAILED_STEP="$(grep -aoE 'GATE_FAILED: [a-z0-9_]+' "$LOG" | tail -1 | cut -d' ' -f2 || true)"
 if [ -n "${FAILED_STEP:-}" ]; then
-  fail "the suite stopped at the '$FAILED_STEP' step, so every check after it never ran. $(grep -m1 -B1 "GATE_FAILED: $FAILED_STEP" "$LOG" | head -1 | head -c 300)"
+  fail "the suite stopped at the '$FAILED_STEP' step, so every check after it never ran. $(grep -am1 -B1 "GATE_FAILED: $FAILED_STEP" "$LOG" | head -1 | head -c 300)"
 fi
 
 # The marker list is DATA, in factory/config.sh, not a hand-maintained block of greps.
@@ -112,7 +114,7 @@ fi
 # such a line is text that somebody chose, not a check that ran.
 MISSING=""
 for MARKER in $FACTORY_REQUIRED_MARKERS; do
-  grep -q "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"
+  grep -aq "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"
 done
 if [ -n "$MISSING" ]; then
   fail "required marker(s) absent from the run log:$MISSING. A marker counts only at the start of a line. A check that did not report that it ran is not a check that passed. If you deleted a check, delete its marker from FACTORY_REQUIRED_MARKERS in the same human commit."
@@ -124,7 +126,7 @@ echo "MARKERS_OK checked=$(echo "$FACTORY_REQUIRED_MARKERS" | wc -w | tr -d ' ')
 # used to win, so `E2E_PASSED steps=999` on its way out beat the harness's own. Two different
 # values mean one of them is not the harness's, and nothing here can tell which.
 for COUNT in "E2E_PASSED steps" MUTATIONS_TOTAL MUTATIONS_CAUGHT; do
-  VALUES="$(grep -oE "^[[:space:]]*$COUNT=[0-9]+" "$LOG" | grep -oE '[0-9]+$' | sort -u | tr '\n' ' ' || true)"
+  VALUES="$(grep -aoE "^[[:space:]]*$COUNT=[0-9]+" "$LOG" | grep -oE '[0-9]+$' | sort -u | tr '\n' ' ' || true)"
   case "$VALUES" in
     *' '?*) fail "the run log gives more than one value for '$COUNT': $VALUES- one of them was not printed by the harness, and the gate cannot tell which" ;;
   esac
@@ -138,7 +140,7 @@ if [ -f "$FACTORY_E2E_FLOOR_FILE" ]; then
   FLOOR=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],0))" \
             "$FACTORY_E2E_FLOOR_FILE" "$FACTORY_E2E_FLOOR_KEY" 2>/dev/null || echo 0)
 fi
-STEPS=$(grep -oE '^[[:space:]]*E2E_PASSED steps=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
+STEPS=$(grep -aoE '^[[:space:]]*E2E_PASSED steps=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
 if [ "$FLOOR" -gt 0 ]; then
   [ "$STEPS" -ge "$FLOOR" ] || fail "the end-to-end path asserted only $STEPS of $FLOOR steps - the rest were skipped, and skipped is not passed"
 else
@@ -147,12 +149,18 @@ fi
 
 # Deliberate defects, if you have built a mutation set. All must be caught or nothing
 # merges: every miss is a class of bug that can currently merge unreviewed.
-MT=$(grep -oE '^[[:space:]]*MUTATIONS_TOTAL=[0-9]+'  "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
-MC=$(grep -oE '^[[:space:]]*MUTATIONS_CAUGHT=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo -1)
-if grep -q "MUTATIONS_TOTAL" "$LOG"; then
+MT=$(grep -aoE '^[[:space:]]*MUTATIONS_TOTAL=[0-9]+'  "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
+MC=$(grep -aoE '^[[:space:]]*MUTATIONS_CAUGHT=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo -1)
+if grep -aq "MUTATIONS_TOTAL" "$LOG"; then
   [ "$MT" -gt 0 ]     || fail "zero deliberate defects were injected - a gate that has never failed is a gate nobody has tested"
   [ "$MC" -eq "$MT" ] || fail "the gate caught $MC of $MT deliberate defects; every miss is a class of bug that can currently merge unreviewed"
 fi
+
+# How the gate's command ended, in the runner's own words (factory/isolation.py takes this line out of
+# what the tree prints). Everything above reads text that the code under test can print as well.
+RUNNER_EXIT="$(grep -a '^RUNNER_GATE_EXIT=' "$LOG" | sort -u || true)"
+[ "$RUNNER_EXIT" = "RUNNER_GATE_EXIT=0" ] \
+  || fail "the gate's command did not end well: ${RUNNER_EXIT:-the runner recorded no exit status, so it was refused or factory/isolation.py is an old copy}"
 
 # --- 3. calibration caps autonomy -------------------------------------------
 # The judgement/measurement split, and it is the most transferable idea in this file.
@@ -181,7 +189,7 @@ while read -r m; do
   UNCAL=$((UNCAL + n))
   UNCAL_DETAIL="$UNCAL_DETAIL ${m%%_UNCALIBRATED=*}:$n"
 done <<EOF
-$(grep -oE '[A-Z][A-Z0-9_]*_UNCALIBRATED=[0-9]+' "$LOG" | sort -u)
+$(grep -aoE '[A-Z][A-Z0-9_]*_UNCALIBRATED=[0-9]+' "$LOG" | sort -u)
 EOF
 
 AUTOMERGE_ALLOWED=1
@@ -286,6 +294,8 @@ case "$DECISION" in
         echo "lock files are calibrated against a build a human has actually used, which is"
         echo "deliberately a human decision. Until then the PR waits for a human to merge it."
         echo "The hold is \`$HOLD\`, and \`factory/merge.sh\` refuses this PR while it exists."
+        echo "At level 3 the next tick moves a held PR to \`needs-human\`: to let the factory merge it"
+        echo "after that, delete the hold and set the PR back to \`passed\` yourself."
       } | note || true
       echo "GATE_PASS_HELD pr=$PR_FILE  (markers green, verdict approve, auto-merge held: ${HELD_WHY:-unknown})"
       exit 0
@@ -306,9 +316,21 @@ case "$DECISION" in
     # that is not a number must not merge. No hold file: raising the dial to 3 releases the PR.
     if ! [ "${FACTORY_AUTONOMY:-0}" -ge 3 ]; then
       echo "GATE_NOTE: FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0} and merging needs 3; the PR is \`passed\` and waits for a human."
+      { echo "## Factory Gate: PASS, waiting for you"
+        echo ""
+        echo "Every marker is green and the judge approved. FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0}, and the factory merges"
+        echo "from 3, so the merge is yours: here, or with \`bash factory/merge.sh $PR_FILE\`."
+      } | note || true
+      factory_notify "$PR_FILE" "passed every gate; at FACTORY_AUTONOMY=${FACTORY_AUTONOMY:-0} the merge is yours"
       exit 0
     fi
-    bash factory/merge.sh "$PR_FILE" || fail "merge failed - leaving the PR for a human"
+    RC=0
+    bash factory/merge.sh "$PR_FILE" || RC=$?
+    case "$RC" in
+      0) ;;
+      4) echo "GATE_NOTE: not merged and not failed: the PR is back in the queue and will be validated again." ;;
+      *) fail "merge failed - leaving the PR for a human" ;;
+    esac
     ;;
   request_changes)
     # HAND THE FINDINGS FORWARD, to a path that outlives this run.

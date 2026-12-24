@@ -53,14 +53,14 @@ reading it here is that finding out now is cheaper than finding out in validatio
 ## Observability ships with the change
 
 If this change introduces a value that moves as a consequence of use, expose it on
-the state readout and assert it in `<THE-BEHAVIOURAL-CHECK>` **in this change**. A value that
+the state readout and assert it in the normal tests **in this change**. A value that
 moves and is not observable cannot be proven to work by anybody, ever, and in a repo that
 merges without review that means it cannot be built (<THE-OBSERVABILITY-RULE>).
 
 Adding an assertion is always in scope and needs no justification (<THE-HARNESS-IS-ONE-WAY-RULE>).
-If you added one, raise the matching count in `.factory/locks/floor.json` - that file is
-protected, so write the new value into your report for a human to apply rather than editing
-it. The gate will pass either way; the ratchet only requires observed ≥ floor.
+`<THE-BEHAVIOURAL-CHECK>` and its count in `.factory/locks/floor.json` are protected, and a branch
+that edits them is rejected with no fix attempt: write the step and the new count into your report
+for a human to apply.
 
 ## Validate as you go
 

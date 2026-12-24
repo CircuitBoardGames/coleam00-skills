@@ -66,7 +66,7 @@ def _gate(tmp_path, pr, issue, assumption_key, state=STATE, chmod_assumption=Non
             "The multiplier is 1.5; the PRD left it open.\n", encoding="utf-8")
         if chmod_assumption is not None:
             (repo / f".factory/assumptions/{assumption_key}.txt").chmod(chmod_assumption)
-    (tmp_path / "gate.log").write_text("SUITE_RAN\n", encoding="utf-8")
+    (tmp_path / "gate.log").write_text("SUITE_RAN\nRUNNER_GATE_EXIT=0\n", encoding="utf-8")
     (tmp_path / "verdict.json").write_text('{"verdict": "approve", "summary": "ok"}', encoding="utf-8")
     shim = tmp_path / "bin"
     shim.mkdir()

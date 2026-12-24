@@ -59,7 +59,10 @@ def hub(repo):  # noqa: F811
         repo.commit("widget")
         _git(repo.root, "push", "-q", "origin", name)
         _git(repo.root, "checkout", "-q", "main")
-        repo.pr.update(headRefName=name, headRefOid=_git(repo.root, "rev-parse", name).strip())
+        sha = _git(repo.root, "rev-parse", name).strip()
+        repo.pr.update(headRefName=name, headRefOid=sha)
+        (repo.root / ".factory/validated").mkdir(parents=True, exist_ok=True)
+        (repo.root / ".factory/validated/gh-pr-7.txt").write_text(sha + "\n")
 
     def ask(*argv, **env):
         (d / "said").write_text(json.dumps({"pr": repo.pr}))

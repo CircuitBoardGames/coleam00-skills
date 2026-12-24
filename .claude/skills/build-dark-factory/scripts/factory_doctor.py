@@ -870,8 +870,7 @@ def check_browser_available(root: Path, rep: Report) -> None:
     install a browser.
 
     The command is NOT run, only looked up on PATH. It comes from the audited repo's
-    harness.config.json, which guard.py does not protect, so running it would execute
-    whatever an agent-authored change put there - and this doctor runs on agent-authored
+    harness.config.json, and running it would execute whatever an agent-authored change put there - and this doctor runs on agent-authored
     trees, as the operator. It reads; it never executes what it reads.
     """
     cfg = root / "harness" / "harness.config.json"

@@ -33,14 +33,21 @@ def held(repo):  # noqa: F811
 
     def record(state, issue="issues/0003-widget.md", branch="factory/0003-widget", pr=PR):
         write(pr, f"---\nissue: {issue}\ntitle: widget\nstate: {state}\nbranch: {branch}\nattempts: 0\n---\n\nb\n")
+        if state == "passed":
+            validated(branch=branch, pr=pr)
 
-    def gate(log):
+    def validated(sha=None, branch="factory/0003-widget", pr=PR):
+        sha = sha or _git(repo.root, "rev-parse", branch).strip()
+        write(f".factory/validated/{pr.split('/')[-1][:-3]}.txt", sha + "\n")
+
+    def gate(log, exit_line="RUNNER_GATE_EXIT=0\n"):
         record("validating")
-        write(".factory/runs/t/gate.log", log)
+        validated()
+        write(".factory/runs/t/gate.log", log + exit_line)
         write(".factory/runs/t/verdict.json", '{"verdict": "approve", "summary": "ok"}')
         return repo.sh("bash", "factory/gate.sh", PR, ".factory/runs/t/gate.log", ".factory/runs/t/verdict.json")
 
-    repo.write, repo.record, repo.gate = write, record, gate
+    repo.write, repo.record, repo.gate, repo.validated = write, record, gate, validated
     repo.tick = lambda: repo.sh("bash", "factory/orchestrator.sh")[1]
     repo.merged = lambda: (repo.root / "widget.py").exists()
     return repo

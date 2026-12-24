@@ -42,6 +42,11 @@ PROTECTED = [
     # What keeps a PR waiting for a human (factory/holds.sh). Ignored by git, and if one is tracked
     # all the same, a PR that deletes it would free another.
     ".factory/holds/*", ".factory/assumptions/*",
+    # Which commit was validated (factory/run-workflow.sh). merge.sh merges no other.
+    ".factory/validated/*",
+    # `*.py binary` in one of these, in any directory, makes the next PR's code count as no lines
+    # and shows the judge "Binary files differ".
+    ".gitattributes",
     # What the agent loads at startup. A `sandbox` block or an allow rule in here loosens the
     # sandbox every later node runs in.
     ".claude/settings*.json",
@@ -174,9 +179,9 @@ def main() -> int:
     rows = iter(stat)
     for row in rows:
         added, deleted, path = row.split("\t", 2)
+        old = path
         if not path:                              # a rename: the old name, then the new one
-            next(rows)
-            path = next(rows)
+            old, path = next(rows), next(rows)
         if matches(path, SIZE_EXEMPT):
             continue
         scoped.append(path)
@@ -184,6 +189,8 @@ def main() -> int:
             lines += int(added) + int(deleted)
             continue
         blob, size = entries[path][3], "0"
+        if old != path and entries[old][2] == blob:
+            continue                              # moved, not changed
         if blob.strip("0"):                       # all zeros: deleted
             rc, size = git("cat-file", "-s", blob)
             if rc != 0:

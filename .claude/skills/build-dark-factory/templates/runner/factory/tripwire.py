@@ -11,12 +11,16 @@ Nothing goes red. The verdicts just quietly start agreeing with the builder.
 
 An independence property that nobody checks is an independence property nobody has.
 
-    python factory/tripwire.py <validator-working-dir>
+    python factory/tripwire.py <validator-working-dir> [--base <ref>]
 """
 from __future__ import annotations
 import fnmatch
 import os
 import sys
+
+import safegit
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Anything that reveals HOW the code was written rather than WHAT it does now, or what an earlier
 # validator thought of it. In lower case, and matched without regard to case. A pattern with a
@@ -55,6 +59,20 @@ def artifacts(root: str) -> list[str]:
     return found
 
 
+def is_on_base(root: str, path: str, base: str) -> bool:
+    """True for a file that a NAME pattern found and the base branch has, byte for byte: a planning command in
+    `.claude/commands/create-plan.md` says nothing about this branch. The directories that only a factory
+    writes stay forbidden either way, and so does anything that cannot be compared."""
+    if any("/" in pat and fnmatch.fnmatchcase(path.lower(), pat) for pat in FORBIDDEN):
+        return False
+    try:
+        on_base = safegit.run("rev-parse", "--verify", "--quiet", f"{base}:{path}", cwd=ROOT)
+        here = safegit.run("hash-object", "--no-filters", "--", os.path.join(root, path), cwd=ROOT)
+    except safegit.Refused:
+        return False
+    return on_base.returncode == here.returncode == 0 and on_base.stdout.strip() == here.stdout.strip() != ""
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -69,6 +87,10 @@ def main() -> int:
     except OSError as e:
         print(f"TRIPWIRE_ERROR: cannot read all of {root}: {e}. Failing closed.")
         return 2
+
+    if "--base" in sys.argv:
+        base = sys.argv[sys.argv.index("--base") + 1]
+        found = [f for f in found if not is_on_base(root, f, base)]
 
     print(f"TRIPWIRE_PATTERNS_CHECKED={len(FORBIDDEN)}")
     if found:

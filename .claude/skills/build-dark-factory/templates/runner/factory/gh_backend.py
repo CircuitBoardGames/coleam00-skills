@@ -528,7 +528,8 @@ def cmd_next(argv: list[str] | None = None) -> int:
     if "--exclude" in argv:
         skip = {t.strip() for t in argv[argv.index("--exclude") + 1].split(",") if t.strip()}
 
-    prs = [p for p in _open_prs() if p["_target"] not in skip]
+    all_prs = _open_prs()
+    prs = [p for p in all_prs if p["_target"] not in skip]
 
     failed = [p for p in prs if p["_state"] == "failed"]
     for p in failed:
@@ -571,7 +572,7 @@ def cmd_next(argv: list[str] | None = None) -> int:
     # never came back is the one live state no branch above looks at, so it was answered
     # as `idle`. Reported, not acted on: only the orchestrator holds the runtime lock that
     # separates "still running" from "died".
-    referenced = {issue_for_pr(p) for p in prs}
+    referenced = {issue_for_pr(p) for p in all_prs}      # an excluded PR is still its issue's PR
     for i in issues:
         if i["_state"] == "in-progress" and i["_target"] not in referenced:
             print("stalled" + chr(9) + i["_target"])

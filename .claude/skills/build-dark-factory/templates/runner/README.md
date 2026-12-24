@@ -109,7 +109,8 @@ deliberate. Drive a real issue all the way to a PR you merge yourself:
 ```bash
 python factory/state.py next                      # what the dispatcher WOULD run
 bash factory/run-workflow.sh implement-issue <target>
-bash factory/run-workflow.sh validate-pr <target>
+bash factory/run-workflow.sh validate-pr <target> # ends at `passed`; below level 3 the merge is yours
+bash factory/merge.sh <target>                    # or merge the PR on GitHub
 bash factory/orchestrator.sh --dry-run            # says what it would do, does nothing
 ```
 
@@ -307,7 +308,8 @@ does not take it back.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The
   others are printed by `harness/`. A branch may not edit that, but the code under test can print
   into the same log when the harness runs it in its own process, as `driver: library` does.
-  `gate.sh` refuses a log with two values for one count, and a run that exited non-zero. A forged
+  `gate.sh` refuses a log with two values for one count, and a run whose
+  `RUNNER_GATE_EXIT=` line, which only the runner can write, is not 0. A forged
   marker for a check that never ran is what the holdout and the mutations are for. Add
   `HOLDOUT_PASSED` to `FACTORY_REQUIRED_MARKERS` once you have a holdout: the shipped list does not
   have it, and until it does, a gate that found no holdout is green.

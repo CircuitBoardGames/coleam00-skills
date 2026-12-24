@@ -55,6 +55,8 @@ factory-*.log
 # a merged branch could delete one.
 .factory/holds/
 .factory/assumptions/
+# The commit each PR was validated at. merge.sh merges no other.
+.factory/validated/
 
 # Every lap creates one of these. `run-workflow.sh` adds `.worktrees/i<n>` for the
 # implementer and `.worktrees/v<n>` for the validator, and a crashed run can leave the

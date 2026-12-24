@@ -11,6 +11,12 @@ hold_file() {           # hold_file <pr-target>
   printf '.factory/holds/%s.txt' "$(basename "${1%.md}" | tr ':' '-')"
 }
 
+# The commit that was validated. run-workflow.sh writes it before anything looks at the branch, and
+# merge.sh merges no other: a push after the verdict is code that nothing here has judged.
+validated_file() {      # validated_file <pr-target>
+  printf '.factory/validated/%s.txt' "$(basename "${1%.md}" | tr ':' '-')"
+}
+
 # The assumptions that hold a PR, into ASSUMPTION_FILES, one per line. ASSUMPTIONS_UNMAPPED=1 when
 # it cannot be told whose they are: then it is all of them, because one may be this PR's.
 #

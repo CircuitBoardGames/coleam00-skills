@@ -49,6 +49,8 @@ def _factory(tmp_path, issue=ISSUE, assumption=None):
     _git(repo, "add", "src/widget.py")
     _git(repo, "commit", "-q", "-m", "widget")
     _git(repo, "checkout", "-q", "main")
+    (repo / ".factory/validated").mkdir()
+    (repo / ".factory/validated/0003-widget.txt").write_text(_git(repo, "rev-parse", BRANCH) + "\n", encoding="utf-8")
     if assumption:
         (repo / ".factory/assumptions").mkdir(parents=True)
         (repo / f".factory/assumptions/{assumption}.txt").write_text(

@@ -90,6 +90,16 @@ fi
 
 echo "MERGE_START branch=$BRANCH base=$BASE issue=${ISSUE:-$CLAIMED}"
 
+# Exit 4 is "back in the queue": the callers must not park a PR that the next tick validates again.
+requeue() {
+  if python factory/state.py set "$PR_FILE" state=open >/dev/null 2>&1; then
+    echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it if needed and judge that tree"
+    exit 4
+  fi
+  echo "MERGE_REFUSED: could not requeue $PR_FILE - it needs a human"
+  exit 1
+}
+
 # --- re-check, independently -------------------------------------------------
 python factory/guard.py --base "$BASE" --head "$HEAD_REF" \
   || { echo "MERGE_REFUSED: protected-path guard failed on re-check"; exit 1; }
@@ -111,12 +121,15 @@ git merge-base --is-ancestor "$BASE" "$HEAD_REF" \
        # is legal for this reason; validate-pr rebases before validating, so the requeued
        # PR is judged on the tree that will actually merge.
        echo "MERGE_REFUSED: $BRANCH is behind $BASE - squashing it now would silently drop whatever landed while it was in flight"
-       if python factory/state.py set "$PR_FILE" state=open >/dev/null 2>&1; then
-         echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it and re-judge the rebased tree"
-       else
-         echo "MERGE_REFUSED: could not requeue $PR_FILE - it needs a human"
-       fi
-       exit 1; }
+       requeue; }
+
+# And it must be the commit that was validated, not one pushed since. No record means a verdict from
+# before this check, or a PR somebody marked `passed` by hand; both go back to the validator.
+HEAD_SHA="$(git rev-parse "$HEAD_REF^{commit}")"
+VALIDATED="$(cat "$(validated_file "$PR_FILE")" 2>/dev/null || true)"
+[ "$VALIDATED" = "$HEAD_SHA" ] \
+  || { echo "MERGE_REFUSED: $BRANCH is at $HEAD_SHA, but what was validated is ${VALIDATED:-not recorded}"
+       requeue; }
 
 # --- merge -------------------------------------------------------------------
 if [ "$GH" -eq 1 ]; then
@@ -134,7 +147,6 @@ if [ "$GH" -eq 1 ]; then
 
   # GitHub merges the PR by its number, and everything here was checked on origin's branch of the
   # same name. For a fork that is somebody else's branch, so the two must be one commit.
-  HEAD_SHA="$(git rev-parse "$HEAD_REF")"
   [ "$PR_FORK" = "False" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM comes from a fork; the factory checks only branches of this repository"; exit 1; }
   [ "$PR_HEAD" = "$HEAD_SHA" ]  || { echo "MERGE_REFUSED: PR #$PR_NUM is at $PR_HEAD, but what was checked is $HEAD_SHA"; exit 1; }
   [ "$PR_STATE" = "OPEN" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM is $PR_STATE"; exit 1; }
@@ -252,7 +264,7 @@ EOF
   fi
 
   git checkout -q "$BASE" || { echo "MERGE_REFUSED: could not check out $BASE - the working tree is not in a state a merge can run from"; exit 1; }
-  if ! git merge --squash "$BRANCH"; then
+  if ! git merge --squash "$HEAD_SHA"; then
     git merge --abort 2>/dev/null || true
     echo "MERGE_REFUSED: squash produced conflicts - leaving for a human"
     exit 1

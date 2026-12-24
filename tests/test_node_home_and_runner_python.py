@@ -555,7 +555,7 @@ def test_two_gates_at_once_do_not_read_each_others_verdict(repo):  # noqa: F811
             for n, t in trees.items()}
     said = {n: (p.communicate(timeout=120)[0], p.returncode) for n, p in runs.items()}
     assert (repo.holdout / "bad-done").exists() and (repo.holdout / "good-started").exists(), said
-    assert said["good"] == ("HOLDOUT_PASSED scenarios=1 assertions=2\n", 0), said
+    assert said["good"] == ("RUNNER_GATE_EXIT=0\nHOLDOUT_PASSED scenarios=1 assertions=2\n", 0), said
     assert said["bad"][1] == 1 and "HOLDOUT_FAILED scenarios=1 assertions=2 failures=1 exit=1" in said["bad"][0], said
     assert "HOLDOUT_" in (repo.holdout / "last-run.log").read_text()
 

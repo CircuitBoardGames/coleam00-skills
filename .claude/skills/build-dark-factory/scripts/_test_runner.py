@@ -698,7 +698,7 @@ def test_dispatcher_fault_is_loud(f: Factory):
 
 GOOD_LOG = ("STATIC_OK\nPROTECTED_OK\nUNIT_PASSED tests=9\nAPP_STARTED driver=library\n"
             "E2E_PASSED steps=5\nHOLDOUT_PASSED scenarios=2 assertions=6\n"
-            "MUTATIONS_TOTAL=4\nMUTATIONS_CAUGHT=4\nGATE_OK mode=full\n")
+            "MUTATIONS_TOTAL=4\nMUTATIONS_CAUGHT=4\nGATE_OK mode=full\nRUNNER_GATE_EXIT=0\n")
 
 
 def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-widget",
@@ -728,7 +728,8 @@ def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-
         f.sh(f"git checkout -q -b factory/{ident} && "
              f"printf 'def gad():\\n    return 1\\n' > widget.py && "
              f"git add widget.py && git commit -q -m 'factory: work' && "
-             f"git checkout -q main")
+             f"git checkout -q main && mkdir -p .factory/validated && "
+             f"git rev-parse factory/{ident} > .factory/validated/{ident}.txt")
     f.issue(ident, state="in-progress")
     f.pr(ident, state=pr_state)
     rd = ".factory/runs/t"

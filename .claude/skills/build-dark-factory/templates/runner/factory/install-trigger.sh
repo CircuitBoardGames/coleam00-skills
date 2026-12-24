@@ -72,6 +72,11 @@ cron_lines() {          # cron_lines <1|0>
 # Refusing here is the code version of "the trigger is built last". It is the whole
 # argument of this skill expressed as an exit status.
 require_dial() {
+  case "${FACTORY_AUTONOMY:-0}" in
+    [0-5]) ;;
+    *) say "REFUSING: FACTORY_AUTONOMY is '${FACTORY_AUTONOMY}', not a level from 0 to 5."
+       exit 1 ;;
+  esac
   if [ "${FACTORY_AUTONOMY:-0}" -lt 1 ]; then
     say "REFUSING: FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0}."
     say ""

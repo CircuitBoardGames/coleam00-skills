@@ -44,6 +44,14 @@ LOCKDIR=".factory/locks-runtime"
 
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
 
+# Every question about the dial below is `-lt`, which a word like `off` answers with an error, and an
+# error in an `if` is a no: the tick would go on and merge.
+case "$AUTONOMY" in
+  [0-5]) ;;
+  *) log "REFUSING: FACTORY_AUTONOMY is '$AUTONOMY', not a level from 0 to 5. Nothing dispatches."
+     exit 1 ;;
+esac
+
 # THE SAME BACKSTOP run-workflow.sh CARRIES, one level up, and it matters MORE here.
 #
 # This script is the scheduled entry point. Nothing supervises it: cron or Task Scheduler
@@ -346,6 +354,7 @@ SLOTS=$((MAX_PARALLEL - IN_FLIGHT))
 [ "$SLOTS" -lt 1 ] && SLOTS=1
 
 while [ "$SLOTS" -gt 0 ]; do
+  FREE=$SLOTS
   SLOTS=$((SLOTS - 1))
   if [ -n "$EXCLUDE" ]; then
     NEXT="$(python factory/state.py next --exclude "$EXCLUDE")"
@@ -414,7 +423,10 @@ while [ "$SLOTS" -gt 0 ]; do
     if [ "$AUTONOMY" -lt 3 ]; then
       log "HOLD merge $TARGET - requires AUTONOMY>=3, currently $AUTONOMY."
       log "The PR passed every gate and is waiting for a human. This is level 2 working."
-      break
+      # It waits for as long as the human takes, so it must not hold up the rest of the queue.
+      EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
+      SLOTS=$FREE
+      continue
     fi
     log "MERGE $TARGET"
     # THE THIRD ROUTE THAT NEVER LEARNED TO ESCALATE. `merge.sh` reached from gate.sh is
@@ -429,7 +441,11 @@ while [ "$SLOTS" -gt 0 ]; do
     # (see state.py), which is what the PR needs after a rebase, and anything else needs a
     # human. Escalating is the honest move because merge.sh has already printed the reason.
     if [ "$DRY_RUN" -eq 0 ]; then
-      if bash factory/merge.sh "$TARGET"; then
+      RC=0
+      bash factory/merge.sh "$TARGET" || RC=$?
+      if [ "$RC" -eq 4 ]; then
+        log "REQUEUED $TARGET - merge.sh sent it back to the validator and printed why above"
+      elif [ "$RC" -eq 0 ]; then
         bash factory/deploy.sh || log "DEPLOY_FAILED after merging $TARGET - the merge stands; see the log above"
       else
         log "MERGE_FAILED $TARGET - parking it; merge.sh printed the reason above"

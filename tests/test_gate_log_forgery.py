@@ -64,4 +64,4 @@ def test_the_guards_marker_is_not_the_harnesss_to_print(repo):  # noqa: F811
 @needs_bwrap
 def test_the_holdouts_marker_starts_a_line_whatever_was_printed_before_it(repo):  # noqa: F811
     rc, out = _isolated(repo, "print('GATE_OK', end='')\n")
-    assert rc == 0 and "GATE_OK\nHOLDOUT_PASSED scenarios=1 assertions=2\n" in out, out
+    assert rc == 0 and "GATE_OK\nRUNNER_GATE_EXIT=0\nHOLDOUT_PASSED scenarios=1 assertions=2\n" in out, out

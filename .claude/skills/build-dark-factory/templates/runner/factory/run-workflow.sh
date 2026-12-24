@@ -681,6 +681,12 @@ case "$WORKFLOW" in
       fi
     fi
 
+    # From here on the commit and not the branch, which can move while this runs.
+    CHECKOUT="$(git rev-parse --verify "$CHECKOUT^{commit}")" || escalate "could not resolve the commit of $BRANCH"
+    VALIDATED_FILE="$(. "$ROOT/factory/holds.sh" && validated_file "$TARGET")"
+    { mkdir -p .factory/validated && echo "$CHECKOUT" > "$VALIDATED_FILE"; } \
+      || escalate "could not record the commit under validation in $VALIDATED_FILE; merge.sh would refuse it"
+
     prepare_worktree_path "$WT"
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
 
@@ -692,7 +698,7 @@ case "$WORKFLOW" in
     git show "$BASE:FACTORY_RULES.md" > "$RUNDIR/FACTORY_RULES.base.md"
     git show "$BASE:CLAUDE.md"        > "$RUNDIR/CLAUDE.base.md"
 
-    python factory/tripwire.py "$WT" \
+    python factory/tripwire.py "$WT" --base "$BASE" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
            escalate "TRIPWIRE: a builder artifact is in the validator's tree; its verdict is not independent"; }
 
