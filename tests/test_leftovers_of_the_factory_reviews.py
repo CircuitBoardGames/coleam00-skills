@@ -228,8 +228,10 @@ def test_a_merge_state_that_github_works_out_later_merges_what_was_validated(qui
     ({".bashrc": 'C="$HOME/.cache/"\n. "${C%/}/zsh/init.zsh"\n'}, "names by a variable"),
     ({".bashrc": '. "${HOME:-/root}/.cache/zsh/init.zsh"\n'}, "names"),
     ({".bashrc": '. "${HOME%/}/.cache/zsh/init.zsh"\n'}, "names"),
+    ({".bashrc": '. "${HOME:-/a#b}/.cache/zsh/init.zsh"\n'}, "names"),
 ], ids=["default-in-a-default", "variable", "other-file", "as-nvm-writes-it", "fish", "set-nowhere",
-        "set-nowhere-by-another", "set-nowhere-with-a-default", "backwards", "fish-long", "without-its-slash", "home-with-a-default", "home-without-its-slash"])
+        "set-nowhere-by-another", "set-nowhere-with-a-default", "backwards", "fish-long", "without-its-slash", "home-with-a-default", "home-without-its-slash",
+        "home-with-a-hash-in-its-default"])
 def test_a_cache_that_a_startup_file_names_by_a_variable_is_refused(at_home, files, says):  # noqa: F811
     r = at_home
     (r.home / ".cache/zsh").mkdir(parents=True)
@@ -237,6 +239,16 @@ def test_a_cache_that_a_startup_file_names_by_a_variable_is_refused(at_home, fil
         _write(r.home / name, text)
     said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.cache/zsh")
     assert says in said and f"{r.home}/.cache/zsh/" in said, said
+
+
+@needs_bwrap
+def test_a_path_behind_a_variable_that_is_empty_is_read__control(at_home):  # noqa: F811
+    """PASSES ON BASE: `${PREFIX%/}` was not read there, and the path behind it was."""
+    r = at_home
+    (r.home / ".cache/zsh").mkdir(parents=True)
+    _write(r.home / ".bashrc", f'. "${{PREFIX%/}}{r.home}/.cache/zsh/init.zsh"\n')
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.cache/zsh")
+    assert "names" in said and f"{r.home}/.cache/zsh/init.zsh" in said, said
 
 
 @needs_bwrap

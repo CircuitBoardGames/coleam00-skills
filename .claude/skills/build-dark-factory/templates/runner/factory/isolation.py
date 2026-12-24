@@ -182,10 +182,10 @@ def paths_in(text: str, ends: str = "", known: dict | None = None, unknown: list
     `${NAME%/}`, which is mostly the variable of a loop. In between, and in `known`, such a name stands between two
     \\x01, so that it is still seen when it comes by way of another."""
     def fill(m):
-        values = [*((known or {}).get(m[1] or m[2]) or ([] if m[3] else [f"\x01{m[1] or m[2]}\x01"])), *(m[4] or "").split()]
+        values = [*((known or {}).get(m[1] or m[2]) or ([""] if m[3] else [f"\x01{m[1] or m[2]}\x01"])), *(m[4] or "").split()]
         return " ".join((v.removesuffix("/") if m[3] else v) + m[5] for v in values)
     text = re.sub("[\0\x01]", "", text)      # a shell skips it, and no path can have one
-    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME(?:%/|:?[-=][^{}]*)?\}", lambda m: "" if "#" in m[0] else "~", text)
+    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME(?:%/|:?[-=][^{}]*)?\}", lambda m: "~" if m[0].startswith("$") else "", text)
     while VARIABLE.search(text):             # a default in a default: from the inside out. No value has a `$` in it
         text = VARIABLE.sub(fill, text)
     if unknown is not None:
