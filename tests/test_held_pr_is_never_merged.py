@@ -29,9 +29,10 @@ def _factory(tmp_path, issue=ISSUE, assumption=None):
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
-    for name in ("orchestrator.sh", "merge.sh", "state.py", "gh_backend.py", "guard.py", "config.sh",
+    for name in ("orchestrator.sh", "merge.sh", "holds.sh", "state.py", "gh_backend.py", "guard.py", "config.sh",
                  "git.sh", "safegit.py", "jail.py"):
-        shutil.copy(FACTORY / name, repo / "factory" / name)
+        if (FACTORY / name).exists():        # holds.sh came with coleam00-skills#69
+            shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / "factory/deploy.sh").write_text('echo "DEPLOY_STUB"\n', encoding="utf-8")
     (repo / "issues").mkdir()
     (repo / ISSUE).write_text("---\ntitle: widget\nstate: in-progress\npriority: high\n---\n\nbody\n",

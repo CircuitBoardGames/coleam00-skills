@@ -59,19 +59,24 @@ EOF
 # A hand-maintained list that has to agree with a dict in another file is a list with an
 # expiry date on it, so the agreement is now ASSERTED rather than remembered. The colours
 # and descriptions stay editorial; the NAMES are checked against the source of truth.
-EXPECTED="$(python - <<'PY' 2>/dev/null || true
+#
+# And it says when it could not look. Read as "nothing is missing", a broken python or a
+# gh_backend.py that does not import switched this check off without a word.
+if ! EXPECTED="$(python - <<'PY'
 import os, sys
 sys.path.insert(0, os.path.join(os.getcwd(), "factory"))
-try:
-    import gh_backend as B
-except Exception:
-    raise SystemExit(0)
+import gh_backend as B
 names = set(B.LABEL_FOR_STATE.values())
 names.add(os.environ.get("FACTORY_STOP_LABEL", "factory:stop"))
 for n in sorted(names):
     print(n)
 PY
-)"
+)"; then
+  echo "LABEL_TABLE_UNCHECKED: factory/gh_backend.py could not be read (the error is above), so a" >&2
+  echo "label it writes may be missing from the table in this script. Fix that and run --check." >&2
+  [ "$CHECK_ONLY" -eq 0 ] || exit 2
+  EXPECTED=""
+fi
 # `tr -d '\r'`, and without it this guard reports EVERY label as uncovered. Python on
 # Windows writes text-mode newlines, so each name arrives as `factory:accepted\r` and
 # `grep -qx` matches nothing - a check that fails closed on a correct table, which is
@@ -93,6 +98,7 @@ fi
 
 missing=0
 created=0
+failed=0
 
 while IFS='|' read -r name colour desc; do
   [ -z "$name" ] && continue
@@ -106,7 +112,7 @@ while IFS='|' read -r name colour desc; do
   else
     gh label create "$name" --color "$colour" --description "$desc" >/dev/null 2>&1 \
       && { printf '  created  %s\n' "$name"; created=$((created + 1)); } \
-      || printf '  FAILED   %s\n' "$name"
+      || { printf '  FAILED   %s\n' "$name"; failed=$((failed + 1)); }
   fi
 done <<< "$LABELS"
 
@@ -118,6 +124,10 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 1
   fi
   echo "LABELS_OK all present"
+elif [ "$failed" -gt 0 ]; then
+  echo "LABELS_FAILED=$failed created=$created - is \`gh\` signed in, with write access to this repository?"
+  echo "Until they exist the dispatcher cannot see work in those states."
+  exit 1
 else
   echo "LABELS_OK created=$created"
   echo ""

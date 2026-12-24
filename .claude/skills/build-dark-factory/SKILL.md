@@ -686,7 +686,9 @@ the evidence that earns it, not a ladder to stop partway up.
    parking work nobody is told about, or re-running a workflow that can only die. Re-run
    both any time you hand-edit anything under `factory/`, and before re-arming a factory
    that has been idle: the runner is copied into a repo and never linked, so a fix upstream
-   has not reached yours.
+   has not reached yours. **`_test_runner.py --repo` runs that repo's `factory/` with your rights
+   and in no sandbox**, so read the diff under `factory/` first when an agent wrote it.
+   `_audit_runner.py` only reads.
 3. Raise the dial to 1, then 2, watching one full cycle at each - then **raise it to 3**.
    Stopping at 2 leaves a person merging every PR, which is the bottleneck the whole build
    was for. If the user chooses to stop below 3, write down in `FACTORY.md` what would
@@ -783,7 +785,8 @@ they should watch out for, then answer from here, shortest first.
 
   **`--repo` is the one to remember.** The runner is COPIED into a repo and never linked,
   so a fix to this template reaches nothing already built, and a hand-edited factory drifts
-  with nothing watching. Run it against a factory before trusting it unattended again.
+  with nothing watching. Run it against a factory before trusting it unattended again. It executes
+  that repo's code as you: read its `factory/` before you run it.
 
   **`--mutate` is what keeps the suite honest.** It restores each historical defect into a
   throwaway copy and requires the suite to go RED. A test whose defect can be put back

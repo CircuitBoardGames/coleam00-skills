@@ -77,7 +77,7 @@ than scoring a perfect run against anchors it never found.
 **These files do not all go to the same place, and the paths are the point.**
 
 ```bash
-cp -r templates/harness            <repo>/harness          # the checks the builder MAY read
+cp -r templates/harness            <repo>/harness          # the checks the builder MAY read, not edit
 cp -r templates/harness/holdout/.  "$FACTORY_HOLDOUT_DIR"/ # the ones it MAY NOT. Outside <repo>
 cp    templates/harness/appproc.py "$FACTORY_HOLDOUT_DIR"/ # their own copy of the driver
 cp    templates/harness/locks/floor.json <repo>/.factory/locks/floor.json
@@ -87,13 +87,13 @@ rm -rf <repo>/harness/holdout <repo>/harness/locks         # they have moved
 Resulting layout:
 
 ```
-harness/
+harness/             all of it PROTECTED (factory/guard.py). New coverage goes in your tests
   ci.py              the entrypoint. FACTORY_VALIDATE_CMD points here
   appproc.py         start the app on a dynamic port, wait for health, tear down
   e2e.py             ONE user journey. Your assertions go here
   mutations/
     run.py           break the software on purpose, require the gate to notice
-    defects.json     the defect set. PROTECTED
+    defects.json     the defect set
 .factory/
   locks/floor.json   the ratchet. PROTECTED
 
@@ -103,7 +103,7 @@ $FACTORY_HOLDOUT_DIR   outside the repo, committed nowhere
   last-run.log       what failed, for you. The gate log only gets the counts
 ```
 
-`harness/` is readable by the builder. The holdout is not: `factory/isolation.py` hides it
+`harness/` is readable by the builder, and a branch that edits it is rejected. The holdout is not: `factory/isolation.py` hides it
 from every node and from the gate, and the runner refuses to start if it is in the repo or in
 git. **Putting a holdout scenario in `harness/` silently deletes the independence property** -
 it still runs, it still passes, and it stops being evidence.

@@ -90,6 +90,7 @@ have a reason not to:
 | `factory/orchestrator.sh` | the dispatcher: fixed priority, per-target lock, autonomy dial, stop button |
 | `factory/run-workflow.sh` | **the runner. THIS is the orchestrator** - there is no second definition of the pipeline |
 | `factory/gate.sh` | the structural gate: required markers, counts, calibration, verdict |
+| `factory/holds.sh` | what keeps a PR waiting for a human: a file, asked by the gate and by the merge |
 | `factory/guard.py` | protected paths and the size cap. Fails **closed** |
 | `factory/merge.sh` | the merge. Code, never a model |
 | `factory/deploy.sh` | poll, health-check, swap, rollback |

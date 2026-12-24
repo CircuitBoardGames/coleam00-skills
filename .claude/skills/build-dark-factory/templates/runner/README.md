@@ -25,6 +25,7 @@ factory/
   orchestrator.sh    the dispatcher: fixed priority, autonomy dial, stop button
   run-workflow.sh    the runner. THIS is the orchestrator; there is no second definition
   gate.sh            the structural gate: positive markers, counts, calibration
+  holds.sh           what keeps a PR waiting for a human, asked by gate.sh and merge.sh alike
   guard.py           protected paths, size cap - fails CLOSED
   merge.sh           the merge. Code, never a model
   deploy.sh          poll, health-check, swap, rollback
@@ -200,6 +201,8 @@ worktree and a PR supplies the code that judges it.
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
 
+**Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines.
+
 **Editing nodes are leashed by file count, not just line count.** `FACTORY_FILE_CAP`
 catches the failure a line cap cannot see: a refactor node growing a six-file PR into
 eleven with five one-line "while I was in here" edits, well under the line cap the whole
@@ -207,6 +210,18 @@ way, in files nobody asked it to touch.
 
 **The gate overrides the model.** When the raw markers and the verdict disagree, the raw
 output wins and the PR escalates.
+
+**A hold is a file, and it stays until a human removes it.** A PR that rests on a recorded
+assumption or an uncalibrated threshold passes the gate and is not merged. `gate.sh` writes
+`.factory/holds/<pr>.txt`, the assumption itself is in `.factory/assumptions/<issue>.txt`, and
+`merge.sh` refuses while either is there and prints which. Merge the PR by hand, or `rm` them to let
+the factory do it. Nothing deletes an assumption for you: clear that directory out when you have
+merged by hand, because a PR that names no issue is held while it holds any.
+
+**Which issue a PR is for is read off its branch.** `factory/issue-<n>` is the branch the runner cut,
+and only that lets the factory change the issue's state. `Closes #<n>` in the body of a PR somebody
+else opened tells the judge what to read the diff against, and nothing more. A PR from a fork is
+escalated, not validated.
 
 **The stop button fails closed.** Any error reading the stop state counts as stopped. Use
 it once on purpose before going unattended.
@@ -289,10 +304,13 @@ does not take it back.
   `FACTORY_NOTIFY_CMD`, is read for the paths it names and no further.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
-- **Only the `HOLDOUT_` lines in the gate log are the runner's own.** The others are printed by
-  `harness/`, which the builder can edit. Add `HOLDOUT_PASSED` to `FACTORY_REQUIRED_MARKERS` once
-  you have a holdout: the shipped list does not have it, and until it does, a gate that found no
-  holdout is green.
+- **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The
+  others are printed by `harness/`. A branch may not edit that, but the code under test can print
+  into the same log when the harness runs it in its own process, as `driver: library` does.
+  `gate.sh` refuses a log with two values for one count, and a run that exited non-zero. A forged
+  marker for a check that never ran is what the holdout and the mutations are for. Add
+  `HOLDOUT_PASSED` to `FACTORY_REQUIRED_MARKERS` once you have a holdout: the shipped list does not
+  have it, and until it does, a gate that found no holdout is green.
 - **The macOS jail is weaker, and has not been run on a Mac.** `sandbox-exec` cannot give the gate
   a loopback of its own, so with the network closed the gate still reaches every service on this
   machine's `localhost`; and it hides your home and the holdout, not the rest of the disk. The

@@ -562,6 +562,7 @@ def node_settings(cwd: Path, rundir: Path) -> dict:
 # ------------------------------------------------------------------------------- gate
 GATE_DIR = ".gate"                  # in the holdout, so that no node can read it either
 GATE_BIN = "/run/factory/bin"
+RUNNERS_OWN = ("HOLDOUT_", "PROTECTED_OK")     # markers only the runner prints in a gate log
 
 
 def remove(d: Path) -> None:
@@ -770,11 +771,20 @@ def gate_in(own: Path, tree: Path, cmd: list[str]) -> int:
 
     run = subprocess.Popen([*prefix, *cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, errors="replace")
+    named, line = False, "\n"
     for line in run.stdout:
-        # The tree under test does not get to say what the holdout found.
-        if "HOLDOUT_" not in line:
+        # The tree under test does not get to say what the holdout or the guard found.
+        if not any(m in line for m in RUNNERS_OWN):
             print(line, end="", flush=True)
+            named = named or line.startswith("GATE_FAILED: ")
+    if not line.endswith("\n"):
+        print(flush=True)                    # the runner's own markers start a line of their own
     if run.wait() != 0:
+        if not named:
+            # gate.sh reads the log and never sees an exit status, so a gate that printed its
+            # markers and then died was green.
+            print(f"the gate's command exited {run.returncode} and named no step\n"
+                  f"GATE_FAILED: exit_status", flush=True)
         return run.returncode
 
     h = holdout_dir()

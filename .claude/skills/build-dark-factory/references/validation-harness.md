@@ -41,7 +41,9 @@ $FACTORY_HOLDOUT_DIR  assertions the builder CANNOT read. Outside the repo (fact
 
 **2. It must print a positive marker for every check family that RAN**, and the markers
 must match `FACTORY_REQUIRED_MARKERS` in `config.sh`. `APP_STARTED` and `E2E_PASSED` are
-not negotiable. Counts, not just names:
+not negotiable. Each one starts a line of its own, with nothing before it but spaces: `gate.sh`
+takes a marker in the middle of a line for text the app printed. Counts, not just names, and each
+count once - two different values for one count block the merge:
 
 ```
 APP_STARTED port=8080
@@ -52,15 +54,17 @@ MUTATIONS_CAUGHT=7
 GATE_OK
 ```
 
-**3. It must exit non-zero when the software is broken.** The gate reads the markers, but
-the exit code is what the implement node's own `--quick` run sees.
+**3. It must exit non-zero when the software is broken.** The gate reads the markers, and the runner
+adds `GATE_FAILED: exit_status` to the log of a run that exited non-zero without naming a step. The
+exit code is also what the implement node's own `--quick` run sees.
 
 **4. The append contract, which is the one that bites.** The runner writes `guard.py`'s
 output to the run's `gate.log` and then **appends** your validate command's output to the
 same file. `gate.sh` asserts every required marker against that combined log. Two
 consequences:
 
-- `PROTECTED_OK` comes from the guard, not from you. Do not print it yourself.
+- `PROTECTED_OK` comes from the guard, not from you. A line of yours that contains it, or
+  `HOLDOUT_`, is left out of the log.
 - If your entrypoint truncates or redirects over that log rather than writing to stdout,
   the guard's markers vanish and every gate fails for a reason that has nothing to do with
   your code. **Print to stdout and let the runner do the plumbing.**
@@ -71,10 +75,10 @@ run does not have. It is inside the agent's optimisation loop by definition, whi
 exactly why the full gate re-runs everything independently afterwards and why nothing
 downstream trusts what `--quick` said.
 
-**Do not let the builder edit the harness.** `factory/guard.py` seeds the mutation set on
-the protected list, but `ci.py` *is* the definition of "works" - a builder that can edit
-its own judge can make any claim true. Protect `harness/**`, and route legitimate coverage
-growth to your normal test directory instead.
+**Do not let the builder edit the harness.** `ci.py` *is* the definition of "works" - a builder
+that can edit its own judge can make any claim true. `factory/guard.py` seeds `harness/*` on the
+protected list: add your path there if your gate lives somewhere else, and route legitimate
+coverage growth to your normal test directory instead.
 
 ---
 

@@ -51,6 +51,11 @@ factory-*.log
 # validator reads.
 .factory/findings/
 
+# What keeps a PR waiting for a human (factory/holds.sh). Of this machine and this queue. Tracked,
+# a merged branch could delete one.
+.factory/holds/
+.factory/assumptions/
+
 # Every lap creates one of these. `run-workflow.sh` adds `.worktrees/i<n>` for the
 # implementer and `.worktrees/v<n>` for the validator, and a crashed run can leave the
 # directory behind - `git worktree remove --force` drops git's record and still leaves

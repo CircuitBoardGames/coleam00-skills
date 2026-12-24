@@ -53,8 +53,9 @@ def _gate(tmp_path, pr, issue, assumption_key, state=STATE, chmod_assumption=Non
     repo = tmp_path / "repo"
     (repo / "factory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    for name in ("gate.sh", "git.sh", "safegit.py", "jail.py"):
-        shutil.copy(FACTORY / name, repo / "factory" / name)
+    for name in ("gate.sh", "holds.sh", "git.sh", "safegit.py", "jail.py"):
+        if (FACTORY / name).exists():        # holds.sh came with coleam00-skills#69
+            shutil.copy(FACTORY / name, repo / "factory" / name)
     (repo / "factory/config.sh").write_text(CONFIG, encoding="utf-8")
     (repo / "factory/state.py").write_text(state.format(issue=issue), encoding="utf-8")
     (repo / "factory/merge.sh").write_text('echo "$1" > .merged\n', encoding="utf-8")
@@ -114,9 +115,12 @@ def test_a_pr_that_names_no_issue_is_held_while_an_assumption_is_on_file(tmp_pat
 
 
 def test_a_failed_second_lookup_does_not_lose_the_issue(tmp_path):
-    """The gate reads the PR record once; a `get` that fails after the precondition must not drop the hold."""
+    """The gate reads the PR record once; a `get` that fails after the precondition must not drop the hold.
+
+    PASSES ON BASE: the single read came with #29. The reason is matched whole because a lost issue is held as
+    well, for "a recorded assumption cannot be ruled out", and that text kept this green with the read undone (#69)."""
     r, merged = _gate(tmp_path, "gh:pr:7", "gh:issue:3", _writer_key_on_github(3), state=STATE_FLAKY)
-    assert "GATE_PASS_HELD" in r.stdout and "a recorded assumption" in r.stdout, r.stdout + r.stderr
+    assert "auto-merge held: a recorded assumption)" in r.stdout, r.stdout + r.stderr
     assert not merged, "gate.sh auto-merged because its second read of the PR record failed"
 
 

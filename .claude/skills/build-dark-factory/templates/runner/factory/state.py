@@ -156,7 +156,13 @@ def write(path: str, meta: dict) -> None:
              "attempts", "filed-by", "opened", "note"]
     keys = [k for k in order if k in meta] + \
            [k for k in meta if not k.startswith("_") and k not in order]
-    fm = "\n".join(f"{k}: {meta[k]}" for k in keys)
+    rows = [f"{k}: {meta[k]}" for k in keys]
+    for row in rows:
+        # A value with a line break in it is a second key to whoever reads the file next, and
+        # `state:` written that way never met the table above. `---` ends the front matter.
+        if len(row.splitlines()) != 1 or "---" in row:
+            raise SystemExit(f"BAD_VALUE: {row!r} is not one line of front matter; nothing was written")
+    fm = "\n".join(rows)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(f"---\n{fm}\n---\n\n{meta.get('_body', '')}")
 
@@ -225,6 +231,10 @@ def cmd_set(argv: list[str]) -> int:
                     print("A node may never move an issue out of needs-human "
                           "(FACTORY_RULES.md 7). Edit the file by hand.", file=sys.stderr)
                 return 1
+        elif k == "priority" and v not in PRIORITIES:
+            # As the GitHub backend does. `next` never picks an issue with any other priority.
+            print(f"BAD_PRIORITY: {v!r} is not one of {PRIORITIES}", file=sys.stderr)
+            return 1
         meta[k] = v
     write(path, meta)
     print(f"OK {os.path.relpath(path, ROOT)} " +

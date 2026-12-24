@@ -223,8 +223,10 @@ FACTORY_NOTIFY_CMD='xargs -0 -I{} curl -s -X POST -H "Content-type: application/
 # ntfy.sh - a phone notification, no app to write
 FACTORY_NOTIFY_CMD='curl -s -d @- https://ntfy.sh/my-factory-topic'
 
-# macOS desktop
-FACTORY_NOTIFY_CMD='xargs -0 -I{} osascript -e "display notification \"{}\" with title \"factory\""'
+# macOS desktop. The message goes in as an argument: inside the script's text, a quote in it would
+# be AppleScript, and part of the message is written by a model
+FACTORY_NOTIFY_CMD="xargs -0 -I{} osascript -e 'on run argv' \
+  -e 'display notification (item 1 of argv) with title \"factory\"' -e 'end run' {}"
 
 # Linux desktop
 FACTORY_NOTIFY_CMD='xargs -0 -I{} notify-send "dark factory" "{}"'

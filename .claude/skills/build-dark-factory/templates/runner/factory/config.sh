@@ -66,7 +66,7 @@ FACTORY_VALIDATE_QUICK="${FACTORY_VALIDATE_QUICK:-python harness/ci.py --quick}"
 
 # EMPTY IS NOT PASS, expressed as data.
 #
-# Every marker named here must appear in the run log or the gate refuses to merge. A
+# Every marker named here must start a line of the run log or the gate refuses to merge. A
 # check that never ran produces no failures, and code that asks "did anything fail?"
 # reads that as success - so the gate never asks that question. It asks "did this
 # specific thing report that it ran?"
@@ -140,6 +140,10 @@ FACTORY_SIZE_CAP="${FACTORY_SIZE_CAP:-500}"
 # staying well under the line cap the whole way. Set to 0 to disable.
 FACTORY_FILE_CAP="${FACTORY_FILE_CAP:-12}"
 
+# Kilobytes of binary files one branch may add or change. They have no lines, so the size cap
+# above does not see them. Set to 0 to disable.
+FACTORY_BINARY_CAP_KB="${FACTORY_BINARY_CAP_KB:-1024}"
+
 # --- deployment (component 3) ------------------------------------------------
 # THE LOOP IS NOT CLOSED UNTIL A STRANGER CAN SEE THE CHANGE. If merging does not put
 # code in front of a user, you built a PR generator with extra steps.
@@ -205,7 +209,9 @@ factory_notify() {              # factory_notify <target> <reason...>
     echo "NOT NOTIFIED - FACTORY_NOTIFY_CMD unset; this waits in .factory/needs-human.md"
     return 0
   fi
-  if printf '%s\n' "$target needs a human: $*" | eval "$FACTORY_NOTIFY_CMD" "$target" \
+  # `"$target"` is inside the quotes, so eval sees the name of the variable and not its value: on
+  # the file backend a target is a file name, and a node can put `$(...)` in one.
+  if printf '%s\n' "$target needs a human: $*" | eval "$FACTORY_NOTIFY_CMD \"\$target\"" \
        >/dev/null 2>&1; then
     echo "NOTIFIED via FACTORY_NOTIFY_CMD"
   else
@@ -286,6 +292,7 @@ FACTORY_SECRET_FILES="${FACTORY_SECRET_FILES:-.env secrets.json credentials.json
 export FACTORY_AGENT \
        FACTORY_AUTONOMY \
        FACTORY_BACKEND \
+       FACTORY_BINARY_CAP_KB \
        FACTORY_BUILD_INCLUDE \
        FACTORY_E2E_FLOOR_FILE \
        FACTORY_E2E_FLOOR_KEY \

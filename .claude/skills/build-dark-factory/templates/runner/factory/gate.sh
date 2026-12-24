@@ -25,6 +25,8 @@ cd "$ROOT"
 
 # shellcheck source=factory/config.sh
 . "$ROOT/factory/config.sh"
+# shellcheck source=factory/holds.sh
+. "$ROOT/factory/holds.sh"
 
 # Fallback: an escalation must never be the thing that fails.
 command -v factory_notify >/dev/null 2>&1 || factory_notify() {
@@ -104,16 +106,30 @@ fi
 # Nothing here tests for the absence of the word "error". A check that never ran produces
 # no failures, and code that asks "did anything fail?" reads that as success - so the
 # question is never asked. The question is always "did this specific thing say it ran?"
+#
+# AT THE START OF A LINE, here and in the counts below. The guard's list of the branch's file
+# names is in this log, and so is whatever the code under test prints: a marker in the middle of
+# such a line is text that somebody chose, not a check that ran.
 MISSING=""
 for MARKER in $FACTORY_REQUIRED_MARKERS; do
-  grep -q "$MARKER" "$LOG" || MISSING="$MISSING $MARKER"
+  grep -q "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"
 done
 if [ -n "$MISSING" ]; then
-  fail "required marker(s) absent from the run log:$MISSING. A check that did not report that it ran is not a check that passed. If you deleted a check, delete its marker from FACTORY_REQUIRED_MARKERS in the same human commit."
+  fail "required marker(s) absent from the run log:$MISSING. A marker counts only at the start of a line. A check that did not report that it ran is not a check that passed. If you deleted a check, delete its marker from FACTORY_REQUIRED_MARKERS in the same human commit."
 fi
 echo "MARKERS_OK checked=$(echo "$FACTORY_REQUIRED_MARKERS" | wc -w | tr -d ' ')"
 
 # --- 2. counts, not vibes ----------------------------------------------------
+# Each count is printed once. The code under test can print into this log too, and the last value
+# used to win, so `E2E_PASSED steps=999` on its way out beat the harness's own. Two different
+# values mean one of them is not the harness's, and nothing here can tell which.
+for COUNT in "E2E_PASSED steps" MUTATIONS_TOTAL MUTATIONS_CAUGHT; do
+  VALUES="$(grep -oE "^[[:space:]]*$COUNT=[0-9]+" "$LOG" | grep -oE '[0-9]+$' | sort -u | tr '\n' ' ' || true)"
+  case "$VALUES" in
+    *' '?*) fail "the run log gives more than one value for '$COUNT': $VALUES- one of them was not printed by the harness, and the gate cannot tell which" ;;
+  esac
+done
+
 # A floor lives in a PROTECTED lock file so raising it is a deliberate human edit. Read
 # the value; if the file is missing the floor is 0 and the count check is off, which is a
 # legitimate starting configuration and not a silent one - it is reported below.
@@ -122,7 +138,7 @@ if [ -f "$FACTORY_E2E_FLOOR_FILE" ]; then
   FLOOR=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],0))" \
             "$FACTORY_E2E_FLOOR_FILE" "$FACTORY_E2E_FLOOR_KEY" 2>/dev/null || echo 0)
 fi
-STEPS=$(grep -oE 'E2E_PASSED steps=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
+STEPS=$(grep -oE '^[[:space:]]*E2E_PASSED steps=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
 if [ "$FLOOR" -gt 0 ]; then
   [ "$STEPS" -ge "$FLOOR" ] || fail "the end-to-end path asserted only $STEPS of $FLOOR steps - the rest were skipped, and skipped is not passed"
 else
@@ -131,8 +147,8 @@ fi
 
 # Deliberate defects, if you have built a mutation set. All must be caught or nothing
 # merges: every miss is a class of bug that can currently merge unreviewed.
-MT=$(grep -oE 'MUTATIONS_TOTAL=[0-9]+'  "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
-MC=$(grep -oE 'MUTATIONS_CAUGHT=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo -1)
+MT=$(grep -oE '^[[:space:]]*MUTATIONS_TOTAL=[0-9]+'  "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo 0)
+MC=$(grep -oE '^[[:space:]]*MUTATIONS_CAUGHT=[0-9]+' "$LOG" | tail -1 | grep -oE '[0-9]+$' || echo -1)
 if grep -q "MUTATIONS_TOTAL" "$LOG"; then
   [ "$MT" -gt 0 ]     || fail "zero deliberate defects were injected - a gate that has never failed is a gate nobody has tested"
   [ "$MC" -eq "$MT" ] || fail "the gate caught $MC of $MT deliberate defects; every miss is a class of bug that can currently merge unreviewed"
@@ -190,31 +206,26 @@ fi
 # JUDGEMENT values are not covered by this and never will be: a lock, a floor, a
 # tolerance, a sample size, a mutation. Choosing one of those is tuning the judge, and the
 # plan node escalates instead. That distinction is the whole safety argument.
-ASSUMPTION_FILE=".factory/assumptions/$(basename "${PR_FILE%.md}" | sed 's/^gh-pr-//').txt"
+#
+# Which files those are is factory/holds.sh, which merge.sh asks as well. `claims-issue` is the
+# issue a PR the factory did not open says it closes.
+meta() { printf '%s\n' "$PR_META" | grep "^$1=" | head -1 | cut -d= -f2- || true; }
+ISSUE_FOR_ASSUMPTIONS="$(meta issue)"
+[ -n "$ISSUE_FOR_ASSUMPTIONS" ] || ISSUE_FOR_ASSUMPTIONS="$(meta claims-issue)"
+find_assumptions "$PR_FILE" "$(meta branch)" "$ISSUE_FOR_ASSUMPTIONS"
 ASSUMPTIONS=""
-ASSUMPTIONS_UNMAPPED=0
-if [ -s "$ASSUMPTION_FILE" ]; then ASSUMPTIONS="$(cat "$ASSUMPTION_FILE")" || fail "cannot read the recorded assumptions in $ASSUMPTION_FILE"; fi
-if [ -z "$ASSUMPTIONS" ]; then
-  ISSUE_FOR_ASSUMPTIONS="$(printf '%s\n' "$PR_META" | grep '^issue=' | head -1 | cut -d= -f2- || true)"
-  if [ -z "${ISSUE_FOR_ASSUMPTIONS:-}" ]; then
-    # No issue to key the lookup on. If ANY assumption is on file it may be this PR's, and
-    # "could not look" is not "nothing there": hold.
-    if [ -n "$(ls -A .factory/assumptions 2>/dev/null)" ]; then
-      AUTOMERGE_ALLOWED=0
-      ASSUMPTIONS_UNMAPPED=1
-      echo "GATE_NOTE: $PR_FILE names no issue and .factory/assumptions/ is not empty; a recorded assumption cannot be ruled out, auto-merge refused."
-    fi
-  else
-    # The SAME key run-workflow.sh writes under: its ISSUE_ID, which is the issue file's
-    # basename on the file backend and `issue-<n>` for `gh:issue:<n>`. This used to turn
-    # the colons into dashes and look for `gh-issue-<n>.txt`, a file nothing writes, so on
-    # the GitHub backend the hold never fired and the PR auto-merged (coleam00-skills#29).
-    A2=".factory/assumptions/$(basename "${ISSUE_FOR_ASSUMPTIONS%.md}" | sed 's/^gh:issue:/issue-/').txt"
-    if [ -s "$A2" ]; then ASSUMPTIONS="$(cat "$A2")" || fail "cannot read the recorded assumptions in $A2"; fi
-  fi
-fi
-if [ -n "$ASSUMPTIONS" ]; then
+if [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ]; then
   AUTOMERGE_ALLOWED=0
+  echo "GATE_NOTE: $PR_FILE names no issue that can be found and .factory/assumptions/ is not empty; a recorded assumption cannot be ruled out, auto-merge refused."
+elif [ -n "$ASSUMPTION_FILES" ]; then
+  AUTOMERGE_ALLOWED=0
+  while read -r f; do
+    [ -n "$f" ] || continue
+    TEXT="$(cat "$f")" || fail "cannot read the recorded assumptions in $f"
+    ASSUMPTIONS="$ASSUMPTIONS${TEXT:-($f is empty: an assumption was recorded here and its text is lost)}"$'\n'
+  done <<EOF
+$ASSUMPTION_FILES
+EOF
   echo "GATE_NOTE: this change rests on $(printf '%s' "$ASSUMPTIONS" | grep -c .) recorded assumption(s); auto-merge refused, a human decides."
 fi
 
@@ -228,7 +239,15 @@ SUMMARY=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('sum
 
 case "$DECISION" in
   approve)
+    HOLD="$(hold_file "$PR_FILE")"
     if [ "$AUTOMERGE_ALLOWED" -eq 0 ]; then
+      HELD_WHY=""
+      [ -n "$ASSUMPTIONS" ] && HELD_WHY="a recorded assumption"
+      [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ] && HELD_WHY="assumptions on file that cannot be matched to this PR"
+      [ "$UNCAL" -gt 0 ] && HELD_WHY="${HELD_WHY:+$HELD_WHY and }uncalibrated locks"
+      # BEFORE `passed`, which is the state the dispatcher merges.
+      { mkdir -p .factory/holds && echo "${HELD_WHY:-unknown}" > "$HOLD"; } \
+        || fail "the merge is held ($HELD_WHY) and that could not be written to $HOLD; without the file the next tick would merge it"
       python factory/state.py set "$PR_FILE" state=passed \
         || fail "the gate passed but the verdict could not be recorded on $PR_FILE"
       {
@@ -249,8 +268,11 @@ case "$DECISION" in
         fi
         if [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ]; then
           echo ""
-          echo "This PR record names no issue, and \`.factory/assumptions/\` is not empty, so the"
-          echo "gate cannot tell whether this change rests on one of them. A human decides."
+          echo "This PR record names no issue that can be found, and \`.factory/assumptions/\` is"
+          echo "not empty, so the gate cannot tell whether this change rests on one of these:"
+          printf '%s' "$ASSUMPTION_FILES" | sed 's/^/- /'
+          echo ""
+          echo "A human decides. Delete the ones that are settled."
         fi
         if [ "$UNCAL" -gt 0 ]; then
           echo "Auto-merge is also refused because $UNCAL claim(s) have no calibrated threshold:"
@@ -263,14 +285,13 @@ case "$DECISION" in
         echo "This is not a failure and re-running will not change it. It clears when the"
         echo "lock files are calibrated against a build a human has actually used, which is"
         echo "deliberately a human decision. Until then the PR waits for a human to merge it."
+        echo "The hold is \`$HOLD\`, and \`factory/merge.sh\` refuses this PR while it exists."
       } | note || true
-      HELD_WHY=""
-      [ -n "$ASSUMPTIONS" ] && HELD_WHY="a recorded assumption"
-      [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ] && HELD_WHY="assumptions on file that cannot be matched to this PR"
-      [ "$UNCAL" -gt 0 ] && HELD_WHY="${HELD_WHY:+$HELD_WHY and }uncalibrated locks"
       echo "GATE_PASS_HELD pr=$PR_FILE  (markers green, verdict approve, auto-merge held: ${HELD_WHY:-unknown})"
       exit 0
     fi
+    # An earlier validation may have held it. This one looked again and found nothing.
+    rm -f "$HOLD" || true
     # GUARDED, and it used to be bare. A bare state write under `set -e` exits this
     # script on the spot -- no GATE_FAIL, no needs-human, no notification -- and it is
     # reachable for an ordinary reason: on the GitHub backend this write is a label

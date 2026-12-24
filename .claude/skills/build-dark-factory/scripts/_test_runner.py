@@ -32,6 +32,10 @@ validator with a fake `harness/ci.py`, so a full lap costs nothing and repeats e
 network, no model, no GitHub. That is deliberate: a suite that costs money per run is a
 suite nobody runs.
 
+`--repo` RUNS THE CODE OF THE REPO IT IS POINTED AT, with your rights and in no sandbox: its shell
+scripts, and its gh_backend.py and state.py inside this process. Read what changed under that
+repo's `factory/` first, above all when an agent wrote it.
+
 READ `--mutate` BEFORE TRUSTING ANY OF IT. A green suite proves nothing on its own -- the
 same argument this skill makes about mutation testing your product. `--mutate` reintroduces
 each historical defect into a throwaway copy of the runner and asserts the suite goes RED.
@@ -1465,7 +1469,7 @@ MUTATIONS = [
         "test_harness_runs_a_quoted_interpreter_path", "harness"),
     Mutation(
         "gate-passes-on-absence", "factory/gate.sh",
-        'grep -q "$MARKER" "$LOG" || MISSING="$MISSING $MARKER"',
+        'grep -q "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"',
         'true  # marker check removed by mutation',
         "empty is not pass: a gate that checks for the absence of an error marker rather "
         "than the presence of a success marker green-lights a run that printed nothing",
@@ -1557,7 +1561,8 @@ def main() -> int:
     ap.add_argument("--repo", help="test a factory somebody BUILT, not the template. "
                                    "The runner is copied into a repo and never linked, so "
                                    "this is the only way to know whether a factory that "
-                                   "has been running for months still holds.")
+                                   "has been running for months still holds. RUNS THAT REPO'S "
+                                   "CODE with your rights, so read its factory/ first.")
     args = ap.parse_args()
 
     global FACTORY_SRC
@@ -1566,6 +1571,9 @@ def main() -> int:
         if not (FACTORY_SRC / "run-workflow.sh").exists():
             print(f"no factory/run-workflow.sh under {args.repo}", file=sys.stderr)
             return 2
+        if not args.list:
+            print(f"RUNNING THE CODE IN {FACTORY_SRC} with your rights and no sandbox. If you have "
+                  f"not read what changed there, stop this now and read it.", flush=True)
 
     if args.list:
         for name, defect, _ in TESTS:

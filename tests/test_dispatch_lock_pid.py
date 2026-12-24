@@ -9,6 +9,7 @@ past the grace window before reaching the rewrite. These run the real orchestrat
 scratch repo; state.py is stubbed and its `body` call parks the runner until the test releases it."""
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -132,6 +133,32 @@ def test_a_running_lap_past_the_grace_window_is_not_reaped(factory):
     assert "LOCK_REAPED" not in out, out
     assert (repo / LOCK).exists()
     assert "at capacity (1/1)" in out, out
+
+
+def test_a_lap_whose_dispatch_subshell_was_killed_is_not_reaped(factory):
+    """Ticket #69: SIGKILL runs no trap and takes no child along, so the lock named a dead pid and the lap ran on."""
+    repo, tick = factory
+    tick()
+    _await_runner(repo)
+    runner, subshell = int((repo / ".blocked").read_text()), _lock_pid(repo)
+    os.kill(subshell, signal.SIGKILL)
+    deadline = time.time() + 10
+    while _parent(runner) == subshell and time.time() < deadline:
+        time.sleep(0.05)
+    _backdate(repo / LOCK, 10)
+    try:
+        out = tick()
+        assert "LOCK_REAPED" not in out and "DISPATCH" not in out, out
+        assert "at capacity (1/1)" in out, out
+        # And once the runner is gone too, the lock goes.
+        (repo / ".release").touch()
+        while Path(f"/proc/{runner}").exists() and time.time() < deadline + 20:
+            time.sleep(0.05)
+        _backdate(repo / LOCK, 10)
+        assert "LOCK_REAPED" in tick(FACTORY_AUTONOMY="0")
+    finally:
+        (repo / ".release").touch()
+        (repo / LOCK).unlink(missing_ok=True)      # nobody is left to release it
 
 
 def test_a_lock_whose_process_is_gone_is_still_reaped__control(factory):

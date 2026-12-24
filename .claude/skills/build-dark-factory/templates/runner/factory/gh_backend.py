@@ -208,25 +208,36 @@ def priority_of(obj) -> str:
 
 
 def attempts_of(pr: dict) -> int:
-    """The fix-attempt cap, counted from marker comments. FACTORY_RULES.md 8."""
+    """The fix-attempt cap, counted from marker comments. FACTORY_RULES.md 8.
+
+    Only from our own: anybody who can comment can write the marker, and it does not show. A
+    `gh` that does not say who wrote a comment has it counted, because the cap must be reached.
+    """
     return sum(1 for c in (pr.get("comments") or [])
-               if ATTEMPT_MARKER in (c.get("body") or ""))
+               if c.get("viewerDidAuthor", True)
+               and (c.get("body") or "").lstrip().startswith(ATTEMPT_MARKER))
+
+
+def factory_issue(pr: dict) -> str:
+    """The issue whose lap opened this PR, or "" when the factory did not open it.
+
+    From the branch run-workflow.sh cut, in this repository. The body does not say: a model wrote
+    it, or a stranger did, and "also fixes #12" in it is not the issue this was built for. Every
+    change of an issue's state rests on this one.
+    """
+    m = re.fullmatch(r"factory/issue-(\d+)", pr.get("headRefName") or "")
+    return f"gh:issue:{m.group(1)}" if m and pr.get("isCrossRepository") is False else ""
+
+
+def claimed_issue(pr: dict) -> str:
+    """The issue a PR says it closes. It is what the judge reads the diff against, and no more."""
+    m = re.search(r"(?:closes|fixes|resolves)\s+#(\d+)", pr.get("body") or "", re.I) or \
+        re.search(r"factory/issue-(\d+)", pr.get("headRefName") or "")
+    return f"gh:issue:{m.group(1)}" if m else ""
 
 
 def issue_for_pr(pr: dict) -> str:
-    """Which issue this PR closes.
-
-    `Closes #N` in the body first, because that is the link GitHub itself acts on and
-    the one a human edits. The branch name is the fallback, because a body can be
-    rewritten and a branch name cannot be without moving the PR.
-    """
-    m = re.search(r"(?:closes|fixes|resolves)\s+#(\d+)", pr.get("body") or "", re.I)
-    if m:
-        return f"gh:issue:{m.group(1)}"
-    m = re.search(r"factory/issue-(\d+)", pr.get("headRefName") or "")
-    if m:
-        return f"gh:issue:{m.group(1)}"
-    return ""
+    return factory_issue(pr) or claimed_issue(pr)
 
 
 # --- writing -----------------------------------------------------------------
@@ -445,7 +456,11 @@ def bump_attempt(target: str) -> int:
         raise ValueError("fix attempts are counted on PRs")
     comment(target, f"{ATTEMPT_MARKER}\n"
                     "**factory/fix-pr** - fix attempt recorded (FACTORY_RULES.md §8, cap 2).")
-    return attempts_of(fetch(target))
+    n = attempts_of(fetch(target))
+    if n < 1:
+        raise GhError(f"the attempt was recorded on {target} and is not counted, so the cap would "
+                      f"never be reached. Is `gh` signed in as somebody else now?")
+    return n
 
 
 # --- the stop button ---------------------------------------------------------
@@ -604,7 +619,10 @@ def cmd_get(argv: list[str]) -> int:
         print(f"branch={obj['headRefName']}")
         print(f"base={obj['baseRefName']}")
         print(f"attempts={attempts_of(obj)}")
-        print(f"issue={issue_for_pr(obj)}")
+        print(f"issue={factory_issue(obj)}")
+        if not factory_issue(obj):
+            print(f"claims-issue={claimed_issue(obj)}")
+        print(f"cross-repository={str(obj.get('isCrossRepository')).lower()}")
         print(f"url={obj.get('url', '')}")
     print(f"labels={','.join(_labels(obj))}")
     return 0

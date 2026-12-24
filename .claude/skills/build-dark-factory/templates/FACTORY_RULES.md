@@ -114,6 +114,7 @@ Rejected outright with no fix attempt; the PR closes and the issue escalates.
 **CI and repo config:** `.github/**`
 **Infrastructure:** `Dockerfile*`, `docker-compose*.yml`, `deploy/**`, `infra/**`,
   `*.service`, `*.timer`, `<platform config>`
+**The gate:** `harness/**` - it decides what counts as working. New coverage goes in the normal tests
 **Agent settings:** `.claude/settings*.json` - they can loosen the sandbox every node runs in
 **Secrets and auth:** `.env*`, `<agent/tool config holding a token>`, `secrets.*`,
   `credentials.*`, `<the auth module>`

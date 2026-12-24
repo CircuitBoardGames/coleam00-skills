@@ -44,9 +44,21 @@ case "$(uname -s 2>/dev/null || echo Windows)" in
   *)        PLATFORM=unknown ;;
 esac
 
-CRON_LINE="*/$INTERVAL_MIN * * * * cd $ROOT && bash factory/orchestrator.sh >> $LOGFILE 2>&1  # $TASK_NAME"
+# cron hands the command to /bin/sh, where a path with a space in it is two words, and before that
+# it reads a bare % as a line break.
+cron_word() { printf "'%s'" "$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g" -e 's/%/\\%/g')"; }
+CRON_TAG="# $TASK_NAME"
+CRON_LINE="*/$INTERVAL_MIN * * * * cd $(cron_word "$ROOT") && bash factory/orchestrator.sh >> $(cron_word "$LOGFILE") 2>&1  $CRON_TAG"
 
 say() { printf '%s\n' "$*"; }
+
+# The crontab lines this script wrote (1), or all the others (0). By the tag that ENDS the line: the
+# name by itself can be part of a job that is not ours, and --remove deletes what this finds.
+cron_lines() {          # cron_lines <1|0>
+  crontab -l 2>/dev/null | CRON_TAG="$CRON_TAG" awk -v ours="$1" '
+    { tag = ENVIRON["CRON_TAG"]; at = length($0) - length(tag) + 1
+      if ((at > 0 && substr($0, at) == tag) == ours) print }' || true
+}
 
 # =============================================================================
 # THE REFUSAL. Read this before removing it.
@@ -77,9 +89,9 @@ require_dial() {
 }
 
 status_linux_macos() {
-  if crontab -l 2>/dev/null | grep -qF "$TASK_NAME"; then
+  if [ -n "$(cron_lines 1)" ]; then
     say "ARMED (cron):"
-    crontab -l 2>/dev/null | grep -F "$TASK_NAME" | sed 's/^/    /'
+    cron_lines 1 | sed 's/^/    /'
   else
     say "NOT ARMED - no cron entry named $TASK_NAME"
   fi
@@ -99,7 +111,7 @@ status_windows() {
 
 install_linux_macos() {
   require_dial
-  if crontab -l 2>/dev/null | grep -qF "$TASK_NAME"; then
+  if [ -n "$(cron_lines 1)" ]; then
     say "already armed; removing the old entry first"
     remove_linux_macos
   fi
@@ -112,7 +124,7 @@ install_linux_macos() {
 }
 
 remove_linux_macos() {
-  crontab -l 2>/dev/null | grep -vF "$TASK_NAME" | crontab - || true
+  cron_lines 0 | crontab - || true
   say "DISARMED: cron entry $TASK_NAME removed"
 }
 

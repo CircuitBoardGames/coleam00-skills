@@ -39,15 +39,19 @@ PROTECTED = [
     # Where the holdout used to live. It is outside the repo now (factory/isolation.py), and
     # a PR that puts one back is refused like any other protected edit.
     ".factory/holdout/*",
+    # What keeps a PR waiting for a human (factory/holds.sh). Ignored by git, and if one is tracked
+    # all the same, a PR that deletes it would free another.
+    ".factory/holds/*", ".factory/assumptions/*",
     # What the agent loads at startup. A `sandbox` block or an allow rule in here loosens the
     # sandbox every later node runs in.
     ".claude/settings*.json",
     # The machinery, including this file. factory/* being on its own list is what stops
     # a PR supplying the guard that judges it.
     "factory/*",
-    # The deliberate-defect set. A builder that can edit the mutations can pass them.
-    # ADD YOUR PATH if you build one.
-    "harness/mutations/*",
+    # The gate, and the deliberate-defect set in it. It prints the markers gate.sh reads, and the
+    # holdout asks its configuration how to start the app: a builder that can edit it can pass it.
+    # New coverage goes in your normal test directory. ADD YOUR PATH if your gate is elsewhere.
+    "harness/*",
     # Secrets. Being unable to EDIT one does not stop `git add -A` from publishing one
     # that appears for the first time - see the pre-flight in run-workflow.sh.
     ".env", ".env.*", "*.local", "*credential*", "*secret*",
@@ -90,6 +94,10 @@ SIZE_EXEMPT = [".factory/runs/*", ".factory/locks/*"]
 # files; set it to 0 to disable and accept that the line cap is your only scope control.
 FILE_CAP = int(os.environ.get("FACTORY_FILE_CAP", "12"))
 
+# A binary file has no lines, so the line cap counted a blob of any size as zero. Icons and
+# screenshots fit under this; 0 disables it.
+BINARY_CAP_KB = int(os.environ.get("FACTORY_BINARY_CAP_KB", "1024"))
+
 
 def git(*args: str) -> tuple[int, str]:
     try:
@@ -97,7 +105,23 @@ def git(*args: str) -> tuple[int, str]:
     except safegit.Refused as e:
         print(f"GIT_REFUSED: {e}")
         return 128, ""
-    return p.returncode, p.stdout.strip()
+    return p.returncode, p.stdout
+
+
+def fields(*args: str) -> list[str] | None:
+    """What a git command with `-z` printed, or None when it failed.
+
+    Without `-z` git quotes a name that has a byte above 0x7e in it, and
+    `"factory/caf\\303\\251.py"`, quotes and all, matches no protected pattern.
+    """
+    rc, out = git(*args)
+    return None if rc else out.split("\0")[:-1]
+
+
+def shown(path: str) -> str:
+    """A name as one line of plain ASCII. gate.sh reads this output line by line, and a file name
+    may hold a newline."""
+    return path.encode("unicode_escape").decode("ascii")
 
 
 def base_ref(explicit: str | None) -> str | None:
@@ -135,11 +159,38 @@ def main() -> int:
     # `main...HEAD` compares against the MERGE BASE: what this branch actually changed.
     rng = f"{base}...{head}" if head else f"{base}...HEAD"
 
-    rc, out = git("diff", "--name-only", rng)
-    if rc != 0:
+    # `--no-renames`: a protected file that was moved away is then listed under its old name too.
+    raw = fields("diff", "--raw", "--no-abbrev", "--no-renames", "-z", rng)
+    stat = fields("diff", "--numstat", "-z", rng)
+    if raw is None or stat is None:
         print(f"GUARD_ERROR: git diff {rng} failed. Failing closed.")
         return 2
-    changed = [f for f in out.splitlines() if f.strip()]
+    # path -> [old mode, new mode, old blob, new blob, status]
+    entries = {path: meta.split() for meta, path in zip(raw[::2], raw[1::2])}
+    changed = list(entries)
+
+    # The caps are about size, so here a rename is one file, with the lines that changed in it.
+    lines, binary, scoped = 0, 0, []
+    rows = iter(stat)
+    for row in rows:
+        added, deleted, path = row.split("\t", 2)
+        if not path:                              # a rename: the old name, then the new one
+            next(rows)
+            path = next(rows)
+        if matches(path, SIZE_EXEMPT):
+            continue
+        scoped.append(path)
+        if added != "-":
+            lines += int(added) + int(deleted)
+            continue
+        blob, size = entries[path][3], "0"
+        if blob.strip("0"):                       # all zeros: deleted
+            rc, size = git("cat-file", "-s", blob)
+            if rc != 0:
+                print(f"GUARD_ERROR: cannot read the size of {shown(path)}. Failing closed.")
+                return 2
+        binary += int(size)
+        print(f"  binary  {shown(path)}  {int(size)} bytes")
 
     # A three-dot diff only sees COMMITTED work. In the workflow the guard runs after the
     # commit step so that is the whole story, but anything run by hand on a dirty tree
@@ -152,38 +203,25 @@ def main() -> int:
         # any file-count scope cap, and had none of its contents checked against the
         # protected list or the banned categories individually. Found by pointing the new
         # scope leash at thirteen new files in a new folder and watching it report one.
-        rc, dirty = git("status", "--porcelain", "--untracked-files=all")
-        if rc != 0:
+        dirty = fields("status", "--porcelain", "--untracked-files=all", "-z")
+        if dirty is None:
             print("GUARD_ERROR: git status failed. Failing closed.")
             return 2
-        for row in dirty.splitlines():
-            # porcelain is exactly two status columns, then the path. Slicing 3 eats the
-            # first character of the filename when the second column is blank.
-            path = row[2:].lstrip().strip('"')
-            if " -> " in path:                      # a rename: check the destination
-                path = path.split(" -> ", 1)[1]
-            if path and path not in changed:
-                changed.append(path)
-
-    rc, stat = git("diff", "--numstat", rng)
-    lines = 0
-    if rc == 0:
-        for row in stat.splitlines():
-            parts = row.split("\t")
-            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-                if not matches(parts[2], SIZE_EXEMPT):
-                    lines += int(parts[0]) + int(parts[1])
+        rows = iter(dirty)
+        for row in rows:
+            # Two status columns, a space, the path. After a rename the old name follows.
+            paths = [row[3:]] + ([next(rows)] if "R" in row[:2] or "C" in row[:2] else [])
+            for path in paths:
+                if path not in changed:
+                    changed.append(path)
+                    if not matches(path, SIZE_EXEMPT):
+                        scoped.append(path)
 
     # A gitlink is a pointer to another repository, and git enters a directory that has one.
     # Nothing in the factory makes one on purpose, and no diff a judge reads shows its content.
-    rc, raw = git("diff", "--raw", "--no-renames", rng)
-    if rc != 0:
-        print(f"GUARD_ERROR: git diff --raw {rng} failed. Failing closed.")
-        return 2
-    gitlinks = [row.split("\t", 1)[1] for row in raw.splitlines()
-                if row.startswith(":") and row.split()[1] == "160000"]
+    gitlinks = [path for path, meta in entries.items() if meta[1] == "160000"]
 
-    print(f"GUARD_START range={rng} files={len(changed)} lines={lines}")
+    print(f"GUARD_START range={rng} files={len(changed)} lines={lines} binary={binary}")
 
     violations: list[tuple[str, str]] = []
     for f in changed:
@@ -195,20 +233,19 @@ def main() -> int:
             violations.append((f, "banned file category (see BINARY_ASSETS)"))
 
     for f in changed:
-        print(f"  {'BLOCK' if any(v[0] == f for v in violations) else 'ok   '}  {f}")
+        print(f"  {'BLOCK' if any(v[0] == f for v in violations) else 'ok   '}  {shown(f)}")
 
     print(f"GUARD_FILES_CHECKED={len(changed)}")
 
     if violations:
         print(f"PROTECTED_VIOLATION={len(violations)}")
         for f, why in violations:
-            print(f"  {f}: {why}")
+            print(f"  {shown(f)}: {why}")
         print("Auto-reject, no fix attempt (FACTORY_RULES.md 6). Needing one of these "
               "touched means the scope was misunderstood, which is a triage bug rather "
               "than a code bug -- escalate to needs-human.")
         return 1
 
-    scoped = [f for f in changed if not matches(f, SIZE_EXEMPT)]
     if FILE_CAP and len(scoped) > FILE_CAP:
         print(f"SCOPE_VIOLATION: {len(scoped)} files changed, cap is {FILE_CAP}. "
               "A node that can edit outside its own scope will grow the PR and introduce "
@@ -219,6 +256,12 @@ def main() -> int:
         print(f"SIZE_VIOLATION: {lines} lines changed, cap is {SIZE_CAP} "
               "(FACTORY_RULES.md 8). Split the work into a sub-issue rather than "
               "shipping something nobody could review even in principle.")
+        return 1
+
+    if BINARY_CAP_KB and binary > BINARY_CAP_KB * 1024:
+        print(f"SIZE_VIOLATION: {binary} bytes of binary files, cap is {BINARY_CAP_KB} KB "
+              "(FACTORY_BINARY_CAP_KB). Nobody can review those either. A human adds a large "
+              "asset by hand.")
         return 1
 
     print("PROTECTED_OK")

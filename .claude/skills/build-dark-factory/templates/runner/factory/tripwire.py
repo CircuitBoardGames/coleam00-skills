@@ -14,21 +14,45 @@ An independence property that nobody checks is an independence property nobody h
     python factory/tripwire.py <validator-working-dir>
 """
 from __future__ import annotations
-import glob
+import fnmatch
 import os
 import sys
 
-# Anything that reveals HOW the code was written rather than WHAT it does now.
+# Anything that reveals HOW the code was written rather than WHAT it does now, or what an earlier
+# validator thought of it. In lower case, and matched without regard to case. A pattern with a
+# slash is a path from the top and all below it; the others are a file name in any directory,
+# hidden ones included: `glob` skips those, and `.claude/` is where a stray plan lands.
+#
+# What .gitignore keeps off a branch under .factory/ for this reason has to be here as well.
 FORBIDDEN = [
-    ".claude/plans/**",
-    ".claude/reports/**",
-    ".factory/runs/*/priming.md",
-    ".factory/runs/*/plan.md",
-    ".factory/runs/*/report.md",
-    "**/implementation-report*.md",
-    "**/*-plan.md",
-    ".claude/code-reviews/**",
+    ".claude/plans/*",
+    ".claude/reports/*",
+    ".claude/code-reviews/*",
+    ".factory/runs/*",
+    ".factory/findings/*",
+    "implementation-report*.md",
+    "*-plan.md",
 ]
+# What keeps an empty directory in git. It says nothing about the code.
+KEEPERS = {".gitkeep", ".gitignore"}
+
+
+def artifacts(root: str) -> list[str]:
+    def cannot(e: OSError):
+        raise e
+
+    found = []
+    for top, dirs, files in os.walk(root, onerror=cannot):
+        # A link to a directory is not walked into, so the link itself is what is judged.
+        links = [d + "/" for d in dirs if os.path.islink(os.path.join(top, d))]
+        for name in files + links:
+            path = os.path.relpath(os.path.join(top, name), root).replace("\\", "/")
+            path = path + "/" if name.endswith("/") else path
+            if name not in KEEPERS and any(
+                    fnmatch.fnmatchcase((path if "/" in pat else name).lower(), pat)
+                    for pat in FORBIDDEN):
+                found.append(path)
+    return found
 
 
 def main() -> int:
@@ -40,17 +64,16 @@ def main() -> int:
         print(f"TRIPWIRE_ERROR: {root} is not a directory. Failing closed.")
         return 2
 
-    found: list[str] = []
-    for pattern in FORBIDDEN:
-        for hit in glob.glob(os.path.join(root, pattern.replace("/", os.sep)),
-                             recursive=True):
-            if os.path.isfile(hit):
-                found.append(os.path.relpath(hit, root).replace("\\", "/"))
+    try:
+        found = artifacts(root)
+    except OSError as e:
+        print(f"TRIPWIRE_ERROR: cannot read all of {root}: {e}. Failing closed.")
+        return 2
 
     print(f"TRIPWIRE_PATTERNS_CHECKED={len(FORBIDDEN)}")
     if found:
         print(f"TRIPWIRE_TRIPPED={len(found)}")
-        for f in sorted(set(found)):
+        for f in sorted(found):
             print(f"  builder artifact in the validator's tree: {f}")
         print("The validator can see how the code was written. Its verdict is no longer "
               "independent evidence and must not be used to merge. This is a workflow "

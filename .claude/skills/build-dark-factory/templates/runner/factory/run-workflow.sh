@@ -575,6 +575,17 @@ case "$WORKFLOW" in
     done
     log "PR_RECORD_OK front matter complete"
 
+    # ON THE FILE BACKEND THAT RECORD IS THE STATE, and a node wrote it. `state: passed` in it is
+    # merged by the next tick with no validation, and another issue's name in it parks or closes
+    # that issue. So what the runner knows, the runner writes.
+    if [ "$GH" -eq 0 ]; then
+      PR_STATE="$(read_fm state "$PRFILE")"
+      [ "$PR_STATE" = "open" ] \
+        || escalate "the PR record at $PRFILE says 'state: $PR_STATE'. A new one is 'open'; only a validation moves it on"
+      python factory/state.py set "$PRFILE" "issue=issues/$ISSUE_ID.md" "branch=$BRANCH" attempts=0 \
+        || escalate "could not write the issue and the branch into the PR record at $PRFILE"
+    fi
+
     if [ "$GH" -eq 1 ]; then
       # THE PUSH AND THE PR. Done by the script, from the review node's file -- not by
       # the model. Same rule as the merge: a model's only output is a record, and code
@@ -616,16 +627,20 @@ case "$WORKFLOW" in
     BRANCH="$(read_fm branch "$TARGET")"
     [ -n "$BRANCH" ] || escalate "no branch on $TARGET"
     ISSUE_REF="$(read_fm issue "$TARGET")"
+    [ -n "$ISSUE_REF" ] || ISSUE_REF="$(read_fm claims-issue "$TARGET")"
     WT=".worktrees/v$ISSUE_NUM"
 
     if [ "$GH" -eq 1 ]; then
+      # Below, the branch is looked up by name on origin. A fork's branch is not there, and one of
+      # the same name that is there is other code than the PR would merge.
+      [ "$(read_fm cross-repository "$TARGET")" = "false" ] \
+        || escalate "this PR comes from a fork, and the factory validates and merges only branches of this repository. A human has to review it"
       [ -n "$ISSUE_REF" ] || escalate "the PR does not say which issue it closes; the judge has nothing to judge against"
       materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"
       git fetch --quiet origin "$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null || true
       CHECKOUT="origin/$BRANCH"
       git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || CHECKOUT="$BRANCH"
     else
-      ISSUE_REF="$(read_fm issue "$TARGET")"
       ISSUE_FILE="$ISSUE_REF"
       CHECKOUT="$BRANCH"
     fi
@@ -697,8 +712,8 @@ case "$WORKFLOW" in
     # reading governance from the base branch (FACTORY_RULES.md 9), applied to the code
     # that does the enforcing rather than the rules it enforces.
     #
-    # It prints the branch's file names, and gate.sh looks for markers in this log. Only the runner
-    # writes HOLDOUT_ there, so a file named `HOLDOUT_PASSED scenarios=9` does not get to.
+    # It prints the branch's file names, and gate.sh looks for markers in this log. Only the holdout
+    # stage writes HOLDOUT_ there, so a file named `HOLDOUT_PASSED scenarios=9` does not get to.
     python factory/guard.py --base "$BASE" --head "$CHECKOUT" 2>&1 \
       | sed 's/HOLDOUT_/holdout_/g' > "$RUNDIR/gate.log" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
@@ -752,6 +767,7 @@ case "$WORKFLOW" in
 
     BRANCH="$(read_fm branch "$TARGET")"
     ISSUE_REF="$(read_fm issue "$TARGET")"
+    [ -n "$ISSUE_REF" ] || ISSUE_REF="$(read_fm claims-issue "$TARGET")"
     [ "$GH" -eq 1 ] && { materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"; } \
                     || ISSUE_FILE="$ISSUE_REF"
     WT=".worktrees/f$ISSUE_NUM"

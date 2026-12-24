@@ -42,6 +42,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFECTS = Path(__file__).resolve().parent / "defects.json"
 
+# Seconds for the gate on ONE defect. harness/ci.py gives the whole set 900, so raise that too.
+TIMEOUT_S = 600
+
 # What to copy into each throwaway build. Keep it small; this runs once per defect.
 COPY = ["app", "tests", "harness", ".factory"]
 SKIP_DIRS = {"__pycache__", ".git", "runs", "locks-runtime", "builds", ".worktrees"}
@@ -98,8 +101,16 @@ def main() -> int:
 
             # Tell the inner gate not to recurse into its own mutation suite.
             env = dict(os.environ, FACTORY_IN_MUTATION="1")
-            r = subprocess.run([sys.executable, "harness/ci.py"], cwd=dest, env=env,
-                               capture_output=True, text=True, timeout=600)
+            try:
+                r = subprocess.run([sys.executable, "harness/ci.py"], cwd=dest, env=env,
+                                   capture_output=True, text=True, timeout=TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                # NOT a catch. A defect that hangs the app is caught by the rung it hangs, which
+                # has a shorter limit of its own and names itself. This is a gate too slow to
+                # finish, and one that slow would "catch" every defect without a check running.
+                print(f"  TIMED_OUT     {d['id']:<38} no verdict in {TIMEOUT_S}s - the gate is "
+                      f"slower than TIMEOUT_S in this file allows", flush=True)
+                continue
             if r.returncode != 0:
                 caught += 1
                 step = "gate"
@@ -116,7 +127,7 @@ def main() -> int:
     if caught == total and not_injected == 0:
         print("MUTATIONS_OK", flush=True)
         return 0
-    print("MUTATIONS_FAILED - every escaped defect is a class of bug that can currently "
+    print("MUTATIONS_FAILED - every defect that was not caught is a class of bug that can currently "
           "merge unreviewed", flush=True)
     return 1
 

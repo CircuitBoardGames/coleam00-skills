@@ -3,8 +3,10 @@
 #
 #   bash factory/merge.sh <pr-target>        # gh:pr:<n>, or .factory/prs/<id>.md
 #
-# This script re-checks the structural gates ITSELF before touching a branch. It does not
-# trust that factory/gate.sh already did, and it does not trust the verdict file at all.
+# This script re-checks what it can in seconds ITSELF before touching a branch: the holds, the
+# protected paths and the size, and that the branch contains the base. It does not trust that
+# factory/gate.sh already did. The test suite, the end-to-end run and the mutations are NOT run
+# again here: for those it relies on the state being `passed`, and the commit it writes says so.
 # The reason is ordering: gate.sh runs the checks and then calls this, so if anything ever
 # calls this directly -- a retry, a human, a future workflow, a bug -- the merge still
 # cannot happen against an unchecked branch.
@@ -19,7 +21,7 @@
 # that can edit a ruleset can bypass a ruleset. Branch protection is a good second lock
 # and a bad only lock, and it becomes a real wall only when the token that merges belongs
 # to a principal that cannot change the rules. Until then this script is still the gate,
-# and it still re-checks everything itself.
+# and it still re-checks the above itself.
 
 set -euo pipefail
 
@@ -33,35 +35,44 @@ case "$PR_FILE" in
   *)    GH=0; PR_NUM="" ;;
 esac
 
-read_fm() { python factory/state.py get "$PR_FILE" | grep "^$1=" | head -1 | cut -d= -f2-; }
+# Read once, and a missing field is empty: a `grep` that finds nothing would end the script here
+# with no refusal printed.
+PR_META="$(python factory/state.py get "$PR_FILE")" || { echo "MERGE_REFUSED: cannot read $PR_FILE"; exit 1; }
+read_fm() { printf '%s\n' "$PR_META" | grep "^$1=" | head -1 | cut -d= -f2- || true; }
 
 BRANCH="$(read_fm branch)"
 ISSUE="$(read_fm issue)"
 STATE="$(read_fm state)"
+# What a PR the factory did not open says it closes. Good enough to look up a hold and to name in
+# the commit, not to change that issue's state.
+CLAIMED="$(read_fm claims-issue)"
 
 [ -n "$BRANCH" ] || { echo "MERGE_REFUSED: no branch on $PR_FILE"; exit 1; }
 [ "$STATE" = "passed" ] || { echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1; }
 
-# --- a recorded assumption holds the merge, whoever calls this ---------------
-# gate.sh refuses the AUTO-merge of a PR built on a product value the factory chose, and
-# records that PR `passed`. `state.py next` answers `merge` for every `passed` PR, so at
-# level 3 the orchestrator called this script on it one tick later and the hold lasted
-# exactly one tick (coleam00-skills#29). The assumption is on disk, so it is re-checked
-# here like every other gate, and no caller can merge past it: a human merges the PR, or
-# deletes the file to accept the assumption.
+# --- a hold stops the merge, whoever calls this ------------------------------
+# gate.sh refuses the AUTO-merge of a PR and records that PR `passed`. `state.py next` answers
+# `merge` for every `passed` PR, so at level 3 the orchestrator called this script on it one tick
+# later and the hold lasted exactly one tick (coleam00-skills#29). So the hold is a file, and it
+# is re-checked here like every other gate. The assumptions are looked up again as well: one may
+# have been recorded since, and a PR can be labelled `passed` by hand.
 #
-# Keyed as run-workflow.sh writes it and gate.sh reads it: the issue file's basename on
-# the file backend, `issue-<n>` for `gh:issue:<n>`. `-e`, not `-s`: an empty file is a
-# write that went wrong, not an assumption that was withdrawn. With no issue to key on,
-# any recorded assumption could be this PR's, so that refuses too.
-if [ -n "$ISSUE" ]; then
-  HOLD_FILE=".factory/assumptions/$(basename "${ISSUE%.md}" | sed 's/^gh:issue:/issue-/').txt"
-  if [ -e "$HOLD_FILE" ]; then
-    echo "MERGE_REFUSED: held for a recorded assumption ($HOLD_FILE); a human decides. Merge it by hand, or delete that file to accept the assumption."
-    exit 1
+# shellcheck source=factory/holds.sh
+. "$ROOT/factory/holds.sh"
+HOLD="$(hold_file "$PR_FILE")"
+find_assumptions "$PR_FILE" "$BRANCH" "${ISSUE:-$CLAIMED}"
+if [ -e "$HOLD" ] || [ -n "$ASSUMPTION_FILES" ]; then
+  if [ "$ASSUMPTIONS_UNMAPPED" -eq 1 ]; then
+    echo "MERGE_REFUSED: $PR_FILE names no issue that can be found while .factory/assumptions/ is not empty, so a recorded assumption cannot be ruled out"
+  elif [ -n "$ASSUMPTION_FILES" ]; then
+    echo "MERGE_REFUSED: held for a recorded assumption; a human decides"
+  else
+    echo "MERGE_REFUSED: held by the gate: $(head -c 300 "$HOLD" 2>/dev/null || echo "cannot read $HOLD")"
   fi
-elif [ -n "$(ls -A .factory/assumptions 2>/dev/null)" ]; then
-  echo "MERGE_REFUSED: $PR_FILE names no issue while .factory/assumptions/ is not empty, so a recorded assumption cannot be ruled out"
+  echo "  Merge the PR by hand. Or, to let the factory merge it, delete what holds it:"
+  if [ -e "$HOLD" ]; then echo "    rm $HOLD"; fi
+  printf '%s' "$ASSUMPTION_FILES" | sed 's/^/    rm /'
+  echo "  and, if the PR is at needs-human by then, set it back to 'passed' yourself."
   exit 1
 fi
 
@@ -77,7 +88,7 @@ else
   HEAD_REF="$BRANCH"
 fi
 
-echo "MERGE_START branch=$BRANCH base=$BASE issue=$ISSUE"
+echo "MERGE_START branch=$BRANCH base=$BASE issue=${ISSUE:-$CLAIMED}"
 
 # --- re-check, independently -------------------------------------------------
 python factory/guard.py --base "$BASE" --head "$HEAD_REF" \
@@ -112,12 +123,20 @@ if [ "$GH" -eq 1 ]; then
   # GitHub's own view of the PR, re-read here rather than taken from the labels. A label
   # says what the factory believes; `state` and `mergeable` say what GitHub will actually
   # do, and a PR closed or made conflicting since validation must not be squashed anyway.
-  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus)"
+  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)"
   PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
   PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['mergeable'])" "$PR_JSON")"
   PR_DRAFT="$(python -c "import json,sys;print(json.loads(sys.argv[1])['isDraft'])" "$PR_JSON")"
   PR_BASE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['baseRefName'])" "$PR_JSON")"
 
+  PR_FORK="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('isCrossRepository'))" "$PR_JSON")"
+  PR_HEAD="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('headRefOid'))" "$PR_JSON")"
+
+  # GitHub merges the PR by its number, and everything here was checked on origin's branch of the
+  # same name. For a fork that is somebody else's branch, so the two must be one commit.
+  HEAD_SHA="$(git rev-parse "$HEAD_REF")"
+  [ "$PR_FORK" = "False" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM comes from a fork; the factory checks only branches of this repository"; exit 1; }
+  [ "$PR_HEAD" = "$HEAD_SHA" ]  || { echo "MERGE_REFUSED: PR #$PR_NUM is at $PR_HEAD, but what was checked is $HEAD_SHA"; exit 1; }
   [ "$PR_STATE" = "OPEN" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM is $PR_STATE"; exit 1; }
   [ "$PR_DRAFT" = "False" ]     || { echo "MERGE_REFUSED: PR #$PR_NUM is a draft"; exit 1; }
   [ "$PR_BASE" = "main" ]       || { echo "MERGE_REFUSED: PR #$PR_NUM targets '$PR_BASE', not main"; exit 1; }
@@ -167,11 +186,12 @@ if [ "$GH" -eq 1 ]; then
   # through a pipe, so neither failure mode in FACTORY_RULES.md 10.1 can reach it. What
   # landed is read back below all the same.
   TITLE="$(read_fm title)"
-  gh pr merge "$PR_NUM" --squash --delete-branch \
-    --subject "${TITLE:-factory: $ISSUE}" \
+  gh pr merge "$PR_NUM" --squash --delete-branch --match-head-commit "$HEAD_SHA" \
+    --subject "${TITLE:-factory: ${ISSUE:-$CLAIMED}}" \
     --body "Merged by factory/merge.sh from $BRANCH.
-Issue: $ISSUE
-Gates: contract, ratchet, mutations, e2e, guard -- all green on re-check.
+Issue: ${ISSUE:-$CLAIMED}
+Checked again at the merge: protected paths and size (guard.py), up to date with $BASE, mergeable on GitHub.
+Not run again: the tests, the end-to-end run and the mutations. Those passed at validation.
 No human read this diff." \
     || { echo "MERGE_REFUSED: gh pr merge failed - leaving for a human"; exit 1; }
 
@@ -242,7 +262,8 @@ EOF
 
 Merged by factory/merge.sh from $BRANCH.
 Issue: $ISSUE
-Gates: contract, ratchet, mutations, e2e, guard -- all green on re-check.
+Checked again at the merge: protected paths and size (guard.py), up to date with $BASE.
+Not run again: the tests, the end-to-end run and the mutations. Those passed at validation.
 No human read this diff."
   git branch -q -D "$BRANCH" 2>/dev/null || true
   MERGED_SHA="$(git rev-parse --short HEAD)"
@@ -270,7 +291,11 @@ BOOKKEEPING_FAILED=""
 python factory/state.py set "$PR_FILE" state=merged \
   || BOOKKEEPING_FAILED="$BOOKKEEPING_FAILED PR-record($PR_FILE)"
 
-if [ "$GH" -eq 1 ]; then
+if [ "$GH" -eq 1 ] && [ -z "$ISSUE" ]; then
+  # GitHub itself closes what the PR's body says it closes. The factory adds no `done` to that:
+  # it did not build this for that issue, and only the PR's author says it is about it.
+  echo "ISSUE_NOT_MARKED: the factory did not open PR #$PR_NUM, so ${CLAIMED:-its issue} is not marked done"
+elif [ "$GH" -eq 1 ]; then
   python factory/state.py set "$ISSUE" state=done \
     || BOOKKEEPING_FAILED="$BOOKKEEPING_FAILED issue($ISSUE)"
 else

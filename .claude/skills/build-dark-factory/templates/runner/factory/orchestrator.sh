@@ -189,6 +189,11 @@ while read -r maybe; do
   if kill -0 "$lpid" 2>/dev/null; then
     continue                                          # owner alive - a real run in flight
   fi
+  # The subshell that owns the lock can be killed and leave its runner running.
+  rpid="$(sed -n 's/^runner \([0-9][0-9]*\)$/\1/p' "$maybe" 2>/dev/null | head -1 || true)"
+  if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
+    continue
+  fi
   log "LOCK_REAPED $(basename "$maybe") - its process ($lpid) is gone and the lock is over ${GRACE_MIN}m old"
   rm -f "$maybe"
 done <<EOF
@@ -302,10 +307,15 @@ dispatch() {            # dispatch <workflow> <target-file>
   # rewrite it was not enough: the runner gets there only after a `git fetch` and API
   # calls, any of which can hang for longer than GRACE_MIN. `$BASHPID`, not `$$`, which in
   # a subshell is still the parent's.
+  #
+  # AND THE RUNNER, on a second line. A subshell killed with SIGKILL leaves its runner alive, and
+  # the reaper then freed the target of a running lap (coleam00-skills#69). The `bash -c` writes
+  # its own pid and then becomes the runner, so the line is there before the runner does anything.
   ( trap 'rm -f "$lock"' EXIT INT TERM
     echo "$BASHPID $(date -u +%FT%TZ) dispatched" > "$lock" || true
     rc=0
-    FACTORY_LOCK_HELD="$lock" bash "$RUNNER" "$wf" "$target" || rc=$?
+    FACTORY_LOCK_HELD="$lock" bash -c 'echo "runner $$" >> "$FACTORY_LOCK_HELD" || true; exec bash "$@"' \
+      dispatch "$RUNNER" "$wf" "$target" || rc=$?
     case "$rc" in
       0|3) : ;;
       *) echo "[$(date -u +%FT%TZ)] RUNNER_FAULT $wf $target exited $rc with no escalation" \
