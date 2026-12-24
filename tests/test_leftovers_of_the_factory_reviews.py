@@ -56,6 +56,26 @@ def test_files_that_a_killed_merge_wrote_park_no_pr(held, left, text):  # noqa: 
     assert not list((held.root / ".factory/locks-runtime").glob("told-merge-files*")), "the next time nobody would hear of it"
 
 
+@needs_bwrap
+@pytest.mark.parametrize("left", [b"y = 1\r\nz = 2\r\n", b"y = 1\r\nz", b"y = 1\r"], ids=["whole", "half", "in-a-line-end"])
+def test_a_file_that_a_killed_merge_wrote_with_other_line_endings_parks_no_pr(held, left):  # noqa: F811
+    """`eol=crlf`, or core.autocrlf: git has LF in the branch and writes CRLF."""
+    held.write(".gitattributes", "*.bat text eol=crlf\n")
+    held.commit("attributes")
+    _branch_has(held, "new.bat")
+    _git(held.root, "checkout", "-q", "factory/0003-widget")
+    (held.root / "new.bat").write_bytes(b"y = 1\r\nz = 2\r\n")
+    held.commit("two lines")
+    _git(held.root, "checkout", "-q", "main")
+    held.record("passed")
+    (held.root / "new.bat").write_bytes(left)
+    out = _tick(held)
+    assert "in this checkout already" in out and _state(held) == "state: passed", out
+    _follow_the_advice(held, out)
+    out = _tick(held)
+    assert _state(held) == "state: merged" and (held.root / "new.bat").read_bytes() == b"y = 1\r\nz = 2\r\n", out
+
+
 def _brings(held, name, same_as_the_record=False):  # noqa: F811
     ignore = held.root / ".gitignore"            # as shipped: the PR records are not ignored
     ignore.write_text(ignore.read_text().replace(".factory/\n", ".factory/validated/\n.factory/locks-runtime/\n"))

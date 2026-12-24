@@ -229,8 +229,9 @@ def _has_bytes_of(file: Path, blob: str | None) -> bool:
 
 def begins(ref: str, path: str) -> bool:
     """Is this file of the root checkout what `ref` has, or the beginning of it, as a git that was killed leaves it?
-    One that is gone counts: git takes the old file away before it writes the new one."""
-    p, file = run("cat-file", "blob", f"{ref}:{path}", input=b""), ROOT / path
+    One that is gone counts: git takes the old file away before it writes the new one. `--filters` gives what git
+    writes on disk, so with CRLF where .gitattributes or core.autocrlf says so."""
+    p, file = run("cat-file", "--filters", f"{ref}:{path}", input=b""), ROOT / path
     if p.returncode != 0 or file.is_symlink():
         return p.returncode == 0 and os.fsencode(os.readlink(file)) == p.stdout
     return not file.exists() or (file.is_file() and file.stat().st_size <= len(p.stdout)
