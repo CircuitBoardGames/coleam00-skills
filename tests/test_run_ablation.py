@@ -838,10 +838,11 @@ def test_a_patch_to_any_part_of_a_chain_of_links_is_refused(tmp_path, links, pat
 
 def _patched_dry_run(tmp_path: Path, patch: Path, *extra: str):
     """The plan or the refusal for tmp_path/repo as it stands, committed first."""
-    ra.git(["add", "-A"], tmp_path / "repo")
-    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], tmp_path / "repo")
+    root = tmp_path / "repo"
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], root)
     (tmp_path / "task.md").write_text("do a thing")
-    return subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(tmp_path / "repo"), "--task-file",
+    return subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
                            str(tmp_path / "task.md"), "--variant-patch", str(patch), *extra, "--dry-run"],
                           capture_output=True, text=True)
 
@@ -940,8 +941,24 @@ def test_a_file_name_from_the_repo_cannot_hide_or_fake_a_line(tmp_path, place, e
     out = subprocess.run([sys.executable, str(SCRIPTS / args[0]), *args[1:]], capture_output=True,
                          env={**os.environ, "PYTHONUTF8": "1"})
     said = (out.stdout + out.stderr).decode("utf-8", "replace")
-    assert says in said, said
+    assert says in said.replace("\n    | ", ""), said             # a long text is cut into marked lines
     assert "\x1b" not in said and "\n  ok  fake" not in said and "Traceback" not in said, repr(said)
+
+
+@pytest.mark.parametrize("script, before", [("run_ablation.py", 26), ("map_layer.py", 27)])
+@pytest.mark.parametrize("pad", ["-", "\u6f22"], ids=["narrow", "wide"])
+def test_a_long_file_name_cannot_fake_a_line_by_wrapping(tmp_path, script, before, pad):
+    """`before` is what stands on the line before the padding. Before the fix an 80-column terminal showed the fake."""
+    root, cols = _committed_repo(tmp_path), 2 if pad == "\u6f22" else 1
+    fake = "hooks OFF in both arms"
+    (root / ".claude/rules").mkdir(parents=True)
+    (root / ".claude/rules" / f"{'-' * (before % cols)}{pad * ((80 - before) // cols)}{fake}.md").write_text("x\n")
+    (tmp_path / "task.md").write_text("do a thing")
+    args = ["--task-file", str(tmp_path / "task.md"), "--dry-run"] if script == "run_ablation.py" else []
+    out = subprocess.run([sys.executable, str(SCRIPTS / script), str(root), *args], capture_output=True,
+                         encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
+    rows = [row for l in out.stdout.replace("\u6f22", "##").splitlines() for row in (l[:80], l[80:160]) if fake[6:] in row]
+    assert out.returncode == 0 and rows and all(r.startswith("    | ") for r in rows), out.stdout + out.stderr
 
 
 def test_a_patch_names_the_source_of_a_copy_only_when_it_changes_it_too(tmp_path):

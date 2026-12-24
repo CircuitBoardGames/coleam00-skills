@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import textwrap
+import unicodedata
 from pathlib import Path
 
 ALWAYS, ONDEMAND, ENFORCE = "always-loaded", "on-demand", "enforcement"
@@ -99,8 +101,13 @@ def classify(path: Path, default: str) -> tuple[str, str]:
 
 def printable(name: str) -> str:
     """A name from the target repo as it may be printed: a file name can hold escape sequences and newlines,
-    which would hide or fake a line of the output. Those are spelled out; spaces and accents stay."""
-    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in name)
+    which would hide or fake a line of the output. Those are spelled out; spaces and accents stay. A long one
+    goes on lines of its own, each behind a bar: where the terminal wraps it, its end could fake a line too."""
+    text = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in name)
+    width = 35 if any(unicodedata.east_asian_width(c) in "WF" for c in text) else 70    # those take two columns
+    if len(text) <= width:
+        return text
+    return "".join(f"\n    | {p}" for p in textwrap.wrap(text, width, drop_whitespace=False, break_on_hyphens=False))
 
 
 def iter_matches(root: Path):
