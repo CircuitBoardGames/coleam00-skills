@@ -184,6 +184,9 @@ def cache_hook_commands(root: Path, match: str) -> list[str]:
         commands = [c for c in found if isinstance(c, str) and match in c]
         if not commands and not all(isinstance(c, str) for c in found):
             raise TypeError("a command there is not text")
+        if any("\0" in c for c in commands):
+            raise ValueError("a command there holds a null character")
+        "".join(commands).encode("utf-8")       # half of a surrogate pair raises a ValueError here
     except (OSError, ValueError, AttributeError, TypeError) as e:
         raise RuntimeError(f"cannot read the SessionStart hooks in {path}: {e}") from e
     if not commands:

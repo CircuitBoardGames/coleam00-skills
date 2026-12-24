@@ -564,6 +564,14 @@ def test_settings_without_a_usable_cache_hook_are_an_error_not_a_traceback(tmp_p
     assert out.returncode == 2 and says in out.stderr and "Traceback" not in out.stderr, out.stderr
 
 
+@pytest.mark.parametrize("odd", ["\ud800", "\0", "\udcff"], ids=["surrogate", "null", "escaped-byte"])
+def test_a_cache_hook_that_no_shell_can_be_given_is_an_error_not_a_traceback(tmp_path, odd):
+    marker = tmp_path / "ran"
+    out = _strip_caches(tmp_path, f"echo PAGE | tee {marker} # {odd} cache-inject", "--run-cache-hooks")
+    assert out.returncode == 2 and "cannot read the SessionStart hooks" in out.stderr, out.stderr
+    assert "Traceback" not in out.stderr and not marker.exists(), out.stderr
+
+
 def test_the_commands_that_run_are_the_ones_that_were_shown(tmp_path, monkeypatch, capsys):
     """settings.json changes after the plan was printed: the old text runs, or nothing does."""
     root = _repo_with_hooks(tmp_path, ["echo SHOWN # cache-inject"])
