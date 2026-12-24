@@ -696,12 +696,56 @@ def test_a_patch_that_touches_a_left_out_mcp_json_is_refused_before_a_session_st
     assert out.returncode == 2 and "The variant patch touches .mcp.json" in out.stderr, out.stdout + out.stderr
 
 
+CACHES = ["--strip-surface", "caches", "--run-cache-hooks"]
+NEW_LOCAL = "--- /dev/null\n+++ b/.claude/settings.local.json\n@@ -0,0 +1 @@\n+{}\n"
+DROP_SETTINGS = "diff --git a/.claude/settings.json b/x.json\nsimilarity index 100%\n" \
+                "rename from .claude/settings.json\nrename to x.json\n"
+
+
+@pytest.mark.parametrize("extra", [CACHES, PLUGIN], ids=["caches", "plugin"])
+@pytest.mark.parametrize("text, name", [(DROP_SETTINGS, ".claude/settings.json"),
+                                        (NEW_LOCAL, ".claude/settings.local.json")], ids=["shared", "local"])
+def test_a_patch_to_settings_that_both_arms_lose_is_refused_before_a_session_starts(tmp_path, extra, text, name):
+    """Before the fix the settings rewrite undid the patch, and two arms that did not differ in it were paid for."""
+    patch = tmp_path / "settings.patch"
+    patch.write_text(text)
+    out = _mcp_cli(tmp_path, *extra, "--variant-patch", str(patch))
+    assert not (tmp_path / "sessions").exists() and not (tmp_path / "out").exists()
+    assert out.returncode == 2 and f"The variant patch touches {name}, which" in out.stderr, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("link, extra", [
+    (".mcp.json", ["--no-hooks"]), (".claude/settings.json", PLUGIN), (".claude/settings.local.json", PLUGIN)])
+def test_a_patch_to_the_file_behind_a_link_is_refused_too(tmp_path, link, extra):
+    """The patch names the real file; the arm loses the link, and with it the patch's effect."""
+    root = _committed_repo(tmp_path)
+    (root / "conf").mkdir()
+    (root / "conf/real.json").write_text("{}\n")
+    (root / link).parent.mkdir(exist_ok=True)
+    (root / link).symlink_to(os.path.relpath(root / "conf/real.json", (root / link).parent))
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    patch = tmp_path / "real.patch"
+    patch.write_text("--- a/conf/real.json\n+++ b/conf/real.json\n@@ -1 +1 @@\n-{}\n+[]\n")
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "link"], root)
+    said = {}
+    for name, flags in (("refused", extra), ("control", ["--strip-surface", "memory"])):
+        said[name] = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file",
+                                     str(task), "--variant-patch", str(patch), *flags, "--dry-run"],
+                                    capture_output=True, text=True)
+    assert said["refused"].returncode == 2, said["refused"].stdout
+    assert f"touches conf/real.json (what {link} links to)" in said["refused"].stderr, said["refused"].stderr
+    assert said["control"].returncode == 0, said["control"].stderr   # the link stays, so the patch is tested
+
+
 @pytest.mark.parametrize("extra, text", [
+    (["--strip-surface", "memory"], NEW_LOCAL),
     (["--no-hooks"], "--- /dev/null\n+++ b/sub/.mcp.json\n@@ -0,0 +1 @@\n+{}\n"),
     ([], MCP_PATCHES["edit"]),
-], ids=["another-file", "file-is-kept"])
+], ids=["settings-are-kept", "another-file", "file-is-kept"])
 def test_other_patches_still_run_both_arms__control(tmp_path, extra, text):
-    """PASSES ON BASE: the refusal is for the root file, and only where that file is left out."""
+    """PASSES ON BASE: the refusal is for the root files, and only where the mode takes them out."""
     patch = tmp_path / "ok.patch"
     patch.write_text(text)
     out = _mcp_cli(tmp_path, *extra, "--variant-patch", str(patch))

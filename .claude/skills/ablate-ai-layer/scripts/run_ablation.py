@@ -408,6 +408,15 @@ def snapshot(root: Path, sha: str, wt: Path, drop: list[str]) -> list[str]:
     return dropped
 
 
+# What Claude Code loads as the project's settings.
+SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
+
+
+def rewrites_settings(strip_surfaces: tuple, stripped_plugin: str | None) -> bool:
+    """Whether BOTH arms get a settings.json of this script's making instead of SETTINGS_FILES."""
+    return bool(strip_surfaces and ("caches" in strip_surfaces or stripped_plugin))
+
+
 def leaves_out_mcp_json(no_hooks: bool, hooks_only: str | None, strip_surfaces: tuple,
                         stripped_plugin: str | None, runner: str | None) -> bool:
     """Whether BOTH arms lose the repo's .mcp.json: wherever this script turns the repo's own hooks off.
@@ -415,8 +424,7 @@ def leaves_out_mcp_json(no_hooks: bool, hooks_only: str | None, strip_surfaces: 
     settings rewrite stops it. --hooks-only does not load the file by the documentation; it goes too, so
     that this holds without a measurement. With --runner, --no-hooks and --hooks-only turn nothing off;
     the rewrite still happens."""
-    return bool(((no_hooks or hooks_only) and not runner)
-                or (strip_surfaces and ("caches" in strip_surfaces or stripped_plugin)))
+    return bool((no_hooks or hooks_only) and not runner) or rewrites_settings(strip_surfaces, stripped_plugin)
 
 
 def patched_paths(root: Path, patch: Path) -> set[str]:
@@ -428,6 +436,15 @@ def patched_paths(root: Path, patch: Path) -> set[str]:
         out = git(["apply", *direction, "--whitespace=nowarn", "--numstat", "-z", str(patch)], root)
         names |= {line.split("\t", 2)[2] for line in out.split("\0") if line}
     return names
+
+
+def touched(root: Path, name: str, patched: set[str]) -> str | None:
+    """How to name the patched file when the patch changes what `name` holds: `name` itself or, where it
+    is a link, the file it leads to. None when the patch leaves both alone."""
+    if name in patched:
+        return name
+    target = os.path.relpath(os.path.realpath(root / name), root).replace(os.sep, "/")
+    return f"{target} (what {name} links to)" if target in patched else None
 
 
 def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
@@ -460,7 +477,7 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
             # rewritten, so the patch's own diff cannot pick that file up.
             if arm == STRIPPED and variant_patch:
                 rec["patched"] = apply_variant(wt, variant_patch)
-            if "caches" in strip_surfaces or stripped_plugin:
+            if rewrites_settings(strip_surfaces, stripped_plugin):
                 # Rewritten in BOTH arms: left alone, every project hook and project-enabled plugin
                 # runs in both, and a recall plugin's retain would write to the live bank.
                 # A tracked settings.local.json is loaded beside settings.json, so it goes too.
@@ -661,10 +678,15 @@ def main() -> int:
             print(f"The variant patch does not apply to {root}: {check.stderr.strip()}",
                   file=sys.stderr)
             return 2
-        if no_mcp and ".mcp.json" in patched_paths(root, patch):
-            print("The variant patch touches .mcp.json, which these flags leave out of both arms, so it "
-                  "cannot be tested. Take that file out of the patch.", file=sys.stderr)
-            return 2
+        lost = {".mcp.json": "leave out of"} if no_mcp else {}
+        if rewrites_settings(strip_surfaces, args.stripped_plugin):
+            lost.update(dict.fromkeys(SETTINGS_FILES, "replace in"))
+        patched = patched_paths(root, patch) if lost else set()
+        for name, verb in lost.items():
+            if where := touched(root, name, patched):
+                print(f"The variant patch touches {where}, which these flags {verb} both arms, so it "
+                      "cannot be tested. Take that file out of the patch.", file=sys.stderr)
+                return 2
     elif not targets and not strip_surfaces:
         print(f"No {args.scope}-scope AI layer artifacts under {root}.")
         print("Nothing to ablate, so there is nothing to test.")
