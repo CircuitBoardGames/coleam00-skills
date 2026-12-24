@@ -231,10 +231,11 @@ def test_only_the_absolute_entries_of_a_search_path_are_kept(repo):  # noqa: F81
 
 
 def test_no_script_starts_python_before_that():
+    """config.sh and holds.sh are only ever sourced, and after git.sh, by scripts that this test reads."""
     for p in FACTORY.glob("*.sh"):
         code = [line for line in p.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
         first = next((line for line in code if re.search(r"git\.sh|\bpython3?\b", line)), "")
-        assert p.name in ("git.sh", "config.sh") or "git.sh" in first, (p.name, first)
+        assert p.name in ("git.sh", "config.sh", "holds.sh") or "git.sh" in first, (p.name, first)
 
 
 @needs_bwrap
