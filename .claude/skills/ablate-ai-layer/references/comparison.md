@@ -37,9 +37,9 @@ For each (run, rule) pair record exactly one of:
 diff shows, and the report names each of these rules as not under test. That is so when `.mcp.json`
 is not committed, when the server was added with `claude mcp add` for the project's path only, when
 no `--allowed-tools` or user allow rule covers the tool, and when `.mcp.json` was left out of both arms.
-The plan prints the last case, and `removed` of the control runs in `summary.json` lists the file. The same
-holds under `--hooks-only`, which does not load it. Neither arm had the tool, so both break the
-rule, and the table below would call a good rule "ignored even when loaded".
+The plan prints the last case, and `removed` of the control runs in `summary.json` lists the file.
+Neither arm had the tool, so both break the rule, and the table below would call a good rule
+"ignored even when loaded".
 
 ## Grade blind
 

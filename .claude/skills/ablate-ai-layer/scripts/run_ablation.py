@@ -408,12 +408,14 @@ def snapshot(root: Path, sha: str, wt: Path, drop: list[str]) -> list[str]:
     return dropped
 
 
-def leaves_out_mcp_json(no_hooks: bool, strip_surfaces: tuple, stripped_plugin: str | None,
-                        runner: str | None) -> bool:
+def leaves_out_mcp_json(no_hooks: bool, hooks_only: str | None, strip_surfaces: tuple,
+                        stripped_plugin: str | None, runner: str | None) -> bool:
     """Whether BOTH arms lose the repo's .mcp.json: wherever this script turns the repo's own hooks off.
     `claude -p` starts the servers that file names without asking, and neither disableAllHooks nor the
-    settings rewrite stops it. With --runner, --no-hooks turns nothing off; the rewrite still happens."""
-    return bool((no_hooks and not runner)
+    settings rewrite stops it. --hooks-only does not load the file by the documentation; it goes too, so
+    that this holds without a measurement. With --runner, --no-hooks and --hooks-only turn nothing off;
+    the rewrite still happens."""
+    return bool(((no_hooks or hooks_only) and not runner)
                 or (strip_surfaces and ("caches" in strip_surfaces or stripped_plugin)))
 
 
@@ -446,7 +448,7 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
     try:
         plain_strip = arm == STRIPPED and not strip_surfaces and not variant_patch
         drop = [t["path"] for t in targets] if plain_strip else []
-        if leaves_out_mcp_json(no_hooks, strip_surfaces, stripped_plugin, runner):
+        if leaves_out_mcp_json(no_hooks, hooks_only, strip_surfaces, stripped_plugin, runner):
             drop.append(".mcp.json")
         rec["removed"] = snapshot(root, sha, wt, drop)
 
@@ -575,8 +577,8 @@ def main() -> int:
                          "whose servers start on their own, out of both (ignored with --runner)")
     ap.add_argument("--hooks-only", default=None, metavar="SETTINGS_JSON",
                     help="run ONLY the hooks in this settings file, in both arms: project and "
-                         "local settings and the plugins they enable are not loaded "
-                         "(ignored with --runner)")
+                         "local settings and the plugins they enable are not loaded, and the repo's "
+                         ".mcp.json is left out of both (ignored with --runner)")
     ap.add_argument("--variant-patch", default=None, metavar="PATCH",
                     help="the second arm applies this patch to an intact layer instead of "
                          "stripping it, e.g. shortened hook text")
@@ -651,7 +653,7 @@ def main() -> int:
         if not any(text in c for c in cache_commands):
             print(f"--strip-cache {text!r} matches no cache hook; nothing to strip", file=sys.stderr)
             return 2
-    no_mcp = leaves_out_mcp_json(args.no_hooks, strip_surfaces, args.stripped_plugin, args.runner)
+    no_mcp = leaves_out_mcp_json(args.no_hooks, hooks_only, strip_surfaces, args.stripped_plugin, args.runner)
     if patch:
         check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)

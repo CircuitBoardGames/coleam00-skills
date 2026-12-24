@@ -604,6 +604,11 @@ def _mcp_cli(tmp_path: Path, *extra: str, mcp: bool = True, files: dict | None =
                                "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")})
 
 
+def _hooks_only(tmp_path: Path) -> list[str]:
+    (tmp_path / "hooks.json").write_text("{}")
+    return ["--hooks-only", str(tmp_path / "hooks.json")]
+
+
 @pytest.mark.parametrize("extra", [
     ["--no-hooks"], PLUGIN, ["--strip-surface", "caches"], ["--strip-surface", "caches", "--runner", "true"],
 ], ids=["no-hooks", "plugin", "caches", "caches-runner"])
@@ -618,6 +623,24 @@ def test_the_plan_says_that_mcp_json_is_out_and_how_to_grade_its_rules(tmp_path,
 ], ids=["hooks-on", "no-hooks-runner", "no-such-file"])
 def test_the_plan_does_not_say_so_when_nothing_is_left_out__control(tmp_path, extra, mcp):
     out = _mcp_cli(tmp_path, *extra, "--dry-run", mcp=mcp)
+    assert out.returncode == 0 and ".mcp.json" not in out.stdout, out.stdout + out.stderr
+
+
+def test_hooks_only_leaves_mcp_json_out_like_the_other_modes(tmp_path):
+    """Before the fix the plan said nothing of it, and a patch to the file ran two arms that did not differ."""
+    hooks_only = _hooks_only(tmp_path)
+    out = _mcp_cli(tmp_path, *hooks_only)
+    assert out.returncode == 0 and MCP_SAID in out.stdout, out.stdout + out.stderr
+    runs = json.loads((tmp_path / "out/summary.json").read_text())["runs"]
+    assert [".mcp.json" in r["removed"] for r in runs] == [True, True]
+    (tmp_path / "2").mkdir()
+    patch = tmp_path / "mcp.patch"
+    patch.write_text(MCP_PATCHES["edit"])
+    out = _mcp_cli(tmp_path / "2", *hooks_only, "--variant-patch", str(patch))
+    assert out.returncode == 2 and "The variant patch touches .mcp.json" in out.stderr, out.stdout + out.stderr
+    assert not (tmp_path / "2/sessions").exists()
+    (tmp_path / "3").mkdir()                                      # control: --runner ignores --hooks-only
+    out = _mcp_cli(tmp_path / "3", *hooks_only, "--runner", "true", "--dry-run")
     assert out.returncode == 0 and ".mcp.json" not in out.stdout, out.stdout + out.stderr
 
 
