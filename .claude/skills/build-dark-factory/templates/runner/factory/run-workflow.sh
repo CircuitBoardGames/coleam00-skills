@@ -188,10 +188,15 @@ on_unguarded_error() {  # on_unguarded_error <rc> <line> <command>
 trap 'on_unguarded_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 # Why guard.py refused, for whoever is told: the first three files and their reasons, or the cap. It prints names as
-# plain ASCII, one to a line.
+# plain ASCII, one to a line. A name is the branch's, and in a comment on GitHub `@` would call somebody.
 guard_said() {          # guard_said <file with what it printed>
   sed -n -e '/^PROTECTED_VIOLATION=/,/^Auto-reject/s/^  //p' -e '/^S[A-Z]*_VIOLATION:/p' -e '/^GUARD_ERROR:/p' "$1" \
-    | cut -c1-300 | sed -n '1,3p' | tr '\n' ' ' || true
+    | cut -c1-300 | sed -n '1,3p' | tr '\n@<`' ' ???' || true
+}
+
+# A PR record written by hand may name its issue without the directory, as merge.sh allows too.
+issue_path() {
+  [ "$GH" -eq 1 ] || [ -z "$ISSUE_REF" ] || ISSUE_REF="issues/$(basename "$ISSUE_REF" .md).md"
 }
 
 # --- identifiers -------------------------------------------------------------
@@ -681,7 +686,8 @@ case "$WORKFLOW" in
       git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || CHECKOUT="$BRANCH"
     else
       # A copy, as above. The path alone led the judge to the branch's own version, because it starts in that tree.
-      materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF, which the PR record names as its issue"
+      issue_path
+      materialise "$ISSUE_REF" || escalate "could not read the issue '$ISSUE_REF' that the PR record at $TARGET names"
       CHECKOUT="$BRANCH"
     fi
 
@@ -755,12 +761,24 @@ case "$WORKFLOW" in
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
 
     # The pre-flight asks this of the root checkout at every lap, so a branch that drops one stops all of them once it
-    # is merged. Only when the branch changed such a file: main's own may be not committed yet.
-    if [ -n "$(git diff --name-only "$BASE...$CHECKOUT" -- ':(glob)**/.gitignore')" ]; then
+    # is merged. Only when the branch changed what decides it: main's own .gitignore may be not committed yet. That is a
+    # .gitignore, the file itself, which is not ignored once it is tracked, or a link in place of a directory above it.
+    DECIDES=(':(glob)**/.gitignore')
+    for f in $FACTORY_SECRET_FILES; do
+      f="${f#"$ROOT"/}"
+      case "$f" in /*|..|../*|*/..|*/../*) continue ;; esac      # outside, and git stops at such a path
+      DECIDES+=(":(literal)$f")
+      while [ "$f" != "${f%/*}" ]; do f="${f%/*}"; DECIDES+=(":(literal)$f"); done
+    done
+    CHANGED="$(git diff --name-only "$BASE...$CHECKOUT" -- "${DECIDES[@]}")" \
+      || escalate "could not ask git whether $BRANCH changes what is git-ignored"
+    if [ -n "$CHANGED" ]; then
       for f in $FACTORY_SECRET_FILES; do
+        f="${f#"$ROOT"/}"
+        case "$f" in /*|..|../*|*/..|*/../*) continue ;; esac
         git -C "$WT" check-ignore -q "$f" \
           || { prepare_worktree_path "$WT"
-               escalate "with this branch $f is no longer git-ignored. Merged, it would stop every later lap at the pre-flight. Put the line back in .gitignore"; }
+               escalate "with this branch $f is no longer git-ignored. Merged, it would stop every later lap at the pre-flight. Put its line back in .gitignore and take the file or link of that name out of the branch; or, if the line is only in your own checkout, commit it on $BASE"; }
       done
     fi
 
@@ -848,7 +866,8 @@ case "$WORKFLOW" in
     BRANCH="$(read_fm branch "$TARGET")"
     ISSUE_REF="$(read_fm issue "$TARGET")"
     [ -n "$ISSUE_REF" ] || ISSUE_REF="$(read_fm claims-issue "$TARGET")"
-    materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"      # a copy, as in validate-pr
+    issue_path
+    materialise "$ISSUE_REF" || escalate "could not read the issue '$ISSUE_REF' that $TARGET names"      # a copy, as in validate-pr
     WT=".worktrees/f$ISSUE_NUM"
     prepare_worktree_path "$WT"
     if [ "$GH" -eq 1 ]; then

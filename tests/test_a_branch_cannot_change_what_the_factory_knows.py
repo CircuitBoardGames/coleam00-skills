@@ -4,6 +4,8 @@ Ticket CircuitBoardGames/coleam00-skills#95. On the file backend the PR records 
 checkout, and a merged branch could bring or change them: a PR that nobody opened, an issue that nobody accepted. The
 same goes for the stop button, the holds as a link to nowhere, the worktrees and the builds. And the judge read the
 issue in the branch's own tree, not the one that was filed."""
+import shutil
+
 import pytest
 from test_a_hold_outlives_the_tick import PR, held  # noqa: F401
 from test_holdout_isolation import AGENT, _bwrap, _git, needs_bwrap, repo  # noqa: F401
@@ -29,25 +31,31 @@ def _put(r, name, text="x\n"):
 @pytest.mark.parametrize("name", [
     ".factory/prs/0009-made-up.md", ".factory/prs/*", ".Factory/prs/0009-made-up.md", ".factory/STOP", ".factory/needs-human.md",
     ".factory/findings/gh-pr-4.json", ".factory/.gitignore", "issues/0009-made-up.md", "issues/0001-widget.md",
-    "issues/0009.md/x", ".worktrees/i1/x", "builds/CURRENT", "factory-triage-issues-0002-widget-md.log"])
+    "issues/0009.md/x", "i\u017fsues/0009-made-up.md", ".worktrees/i1/x", "builds/CURRENT", "factory-triage-issues-0002-widget-md.log"])
 def test_a_branch_does_not_bring_the_factorys_own_state(repo, name):  # noqa: F811
     rc, out = _guard(repo, lambda: _put(repo, name))
-    assert rc == 1 and f"  {name}: the factory's own state" in out, out
+    shown = name.encode("unicode_escape").decode()
+    assert rc == 1 and f"  {shown}: the factory's own state" in out, out
 
 
-@pytest.mark.parametrize("name", [".factory", ".factory/holds", ".factory/validated", ".factory/runs", ".worktrees", "builds"])
+@pytest.mark.parametrize("name", [".factory", ".factory/holds", ".factory/validated", ".factory/runs", ".factory/decisions.md",
+                                  ".worktrees", "builds", "issues"])
 def test_a_link_in_place_of_a_directory_of_the_factory_is_refused(repo, name):  # noqa: F811
     """With .factory/holds a link to nowhere, no hold is found, and every held PR merges."""
     def link():
+        shutil.rmtree(repo.root / name, ignore_errors=True)
         (repo.root / name).parent.mkdir(exist_ok=True)
         (repo.root / name).symlink_to("nowhere")
     rc, out = _guard(repo, link)
     assert rc == 1 and f"  {name}: the factory's own state" in out, out
 
 
-def test_a_stop_file_with_another_name_is_the_factorys_too(repo):  # noqa: F811
-    rc, out = _guard(repo, lambda: _put(repo, "ops/HALT"), FACTORY_STOP_FILE="ops/HALT")
-    assert rc == 1 and "  ops/HALT: the factory's own state" in out, out
+@pytest.mark.parametrize("setting", ["FACTORY_STOP_FILE", "FACTORY_E2E_FLOOR_FILE"])
+@pytest.mark.parametrize("name", ["ops/HALT", "ops/HALT/x"])
+def test_a_file_that_a_setting_names_is_the_factorys_too(repo, setting, name):  # noqa: F811
+    """With a directory in its place, `touch ops/HALT` succeeds and stops nothing."""
+    rc, out = _guard(repo, lambda: _put(repo, name), **{setting: "ops/HALT"})
+    assert rc == 1 and f"  {name}: the factory's own state" in out, out
 
 
 DECISIONS = "# Open decisions\n\n## Open\n\n- **D1** - a price?\n\n## Answered\n\n- **D0** - 1.5\n"
@@ -55,7 +63,16 @@ DECISIONS = "# Open decisions\n\n## Open\n\n- **D1** - a price?\n\n## Answered\n
 
 @pytest.mark.parametrize("was, now", [
     (DECISIONS, DECISIONS + "- **D1** - 99\n"), (DECISIONS, DECISIONS.replace("1.5", "2")), (DECISIONS, "# Open decisions\n"),
-    (None, DECISIONS)], ids=["answers", "changes", "drops", "brings"])
+    (None, DECISIONS),
+    # An answer that does not stand below `Answered`, and a question that is another one when you answer it.
+    (DECISIONS, DECISIONS.replace("price?\n", "price?\n  - **Answer:** 99\n")),
+    (DECISIONS, DECISIONS.replace("price?\n", "price?\n  - Decided: 2026-01-01 by the owner\n")),
+    (DECISIONS, DECISIONS.replace("price?\n", "price?\n- **D2** - a rate? **Answer:** 5\n")),
+    (DECISIONS, DECISIONS + "\n## Decided\n\n- **D1** - 99\n"),
+    (DECISIONS, DECISIONS.replace("\n## Answered", "\nAnswered\n--------\n- **D1** - 99\n\n## Answered")),
+    (DECISIONS, DECISIONS.replace("a price?", "a colour?")), (DECISIONS, DECISIONS.replace("- **D1** - a price?\n", ""))],
+    ids=["answers", "changes", "drops", "brings", "answers-in-place", "decides-in-place", "answers-its-own", "new-section",
+         "underlined", "another-question", "drops-a-question"])
 def test_a_branch_answers_no_decision(repo, was, now):  # noqa: F811
     if was:
         _put(repo, ".factory/decisions.md", was)
@@ -64,17 +81,26 @@ def test_a_branch_answers_no_decision(repo, was, now):  # noqa: F811
     assert rc == 1 and "  .factory/decisions.md: the factory's own state" in out, out
 
 
-def test_a_branch_may_write_down_an_open_decision__control(repo):  # noqa: F811
+TITLED = DECISIONS.replace("# Open", "# Open and answered", 1)
+
+
+@pytest.mark.parametrize("was, now", [
+    (DECISIONS, DECISIONS.replace("\n## Answered", "- **D2** - a rate?\n  - **Recommended:** 5\n\n## Answered")),
+    (DECISIONS, DECISIONS.replace("\n## Answered", "\n### D2 - who is answered first?\n\nBlocks: #4\n\n## Answered")),
+    (TITLED, TITLED.replace("?\n", "?\n- **D2** - a rate?\n")),
+    (None, DECISIONS.split("- **D0**")[0])], ids=["entry", "headed", "title", "new-file"])
+def test_a_branch_may_write_down_an_open_decision__control(repo, was, now):  # noqa: F811
     """PASSES ON BASE: FACTORY_RULES.md 7.4 tells the nodes to, so the factory itself writes this into a branch."""
-    _put(repo, ".factory/decisions.md", DECISIONS)
-    repo.commit("decisions", "-f")
-    new = DECISIONS.replace("\n## Answered", "- **D2** - a rate?\n\n## Answered")
-    rc, out = _guard(repo, lambda: _put(repo, ".factory/decisions.md", new))
+    if was:
+        _put(repo, ".factory/decisions.md", was)
+        repo.commit("decisions", "-f")
+    rc, out = _guard(repo, lambda: _put(repo, ".factory/decisions.md", now))
     assert rc == 0 and "PROTECTED_OK" in out, out
 
 
 @pytest.mark.parametrize("name, env", [
-    ("issues/views.md", {"FACTORY_BACKEND": "github"}), ("issues/0001/screen.txt", {}), ("src/issues/list.md", {}),
+    ("issues/views.md", {"FACTORY_BACKEND": "github"}), ("issues/0001/screen.txt", {}), ("issues/0001/notes.md", {}),
+    ("factory-tests/out/app.log", {}), ("src/issues/list.md", {}),
     ("docs/factory.log.md", {}), ("src/builds/x.py", {})])
 def test_ordinary_files_with_such_names_pass__control(repo, name, env):  # noqa: F811
     """PASSES ON BASE: on GitHub the issues are not files, and `issues` is a directory like any other."""
@@ -130,6 +156,24 @@ def test_a_passed_pr_that_brings_a_record_is_not_merged(held):  # noqa: F811
     assert "0009-made-up.md: the factory's own state" in out and _state(held) == "state: needs-human" and not held.merged(), out
 
 
+def test_a_file_name_calls_nobody(repo):  # noqa: F811
+    """The reason goes into a comment on GitHub, from your account."""
+    pr = _open(repo, bring=".factory/prs/@octocat <b>.md")
+    rc, out = repo.flow("validate-pr", pr)
+    told = (repo.root / ".factory/needs-human.md").read_text()
+    assert rc == 3 and ".factory/prs/?octocat ?b>.md: the factory's own state" in told and "@octocat" not in told, told
+
+
+@pytest.mark.parametrize("workflow, state", [("validate-pr", "open"), ("fix-pr", "failed")])
+def test_a_record_may_name_its_issue_without_the_directory__control(repo, workflow, state):  # noqa: F811
+    """PASSES ON BASE: a record written by hand, as merge.sh takes it too."""
+    pr = _open(repo)
+    _put(repo, pr, (repo.root / pr).read_text().replace("issues/0001-widget.md", "0001-widget").replace("state: open", f"state: {state}"))
+    _put(repo, ".factory/findings/-factory-prs-0001-widget-md.json", "{}\n")
+    rc, out = repo.flow(workflow, pr)
+    assert rc == 0, out
+
+
 # ------------------------------------------------------------------ the issue as it was filed
 @pytest.mark.parametrize("workflow, node, state", [("validate-pr", "judge", "open"), ("fix-pr", "fix", "failed")])
 def test_a_node_reads_the_issue_that_was_filed_and_not_the_branchs_copy(repo, workflow, node, state):  # noqa: F811
@@ -180,3 +224,23 @@ def test_a_branch_that_ignores_one_more_file_is_validated__control(repo):  # noq
     """PASSES ON BASE: a .gitignore is an ordinary file as long as the secrets stay in it."""
     rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "dist/\n"))
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
+
+
+@pytest.mark.parametrize("secret, brings", [(".npmrc", ".npmrc"), ("config/key.txt", "config"), ("{root}/.npmrc", ".npmrc")],
+                         ids=["the-file", "a-link-above-it", "absolute"])
+def test_a_branch_that_tracks_a_secret_or_moves_its_directory_goes_to_a_human(repo, secret, brings):  # noqa: F811
+    """The .gitignore is as it was, and the pre-flight after the merge refuses all the same."""
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + ".npmrc\nconfig/key.txt\n")
+    repo.commit("ignore")
+    pr = _open(repo)
+    _git(repo.root, "checkout", "-q", "factory/0001-widget")
+    if brings == "config":
+        (repo.root / brings).symlink_to("elsewhere")
+    else:
+        _put(repo, brings)
+    _git(repo.root, "add", "-f", brings)
+    _git(repo.root, "commit", "-q", "-m", "secret")
+    _git(repo.root, "checkout", "-q", "main")
+    secret = secret.format(root=repo.root)
+    rc, out = repo.flow("validate-pr", pr, FACTORY_SECRET_FILES=f".env {secret}")
+    assert rc == 3 and _state(repo, pr) == "state: needs-human" and "is no longer git-ignored" in out, out

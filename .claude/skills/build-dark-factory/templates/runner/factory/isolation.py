@@ -300,7 +300,7 @@ def installed_by_link() -> dict[tuple[int, int], str]:
     homes = dict.fromkeys([*safe_path().split(os.pathsep), f"{top}/.local/share/pnpm", f"{top}/Library/pnpm"])
     venv = os.path.dirname(os.path.dirname(os.path.realpath(agent_path() or "/")))
     return hard_linked([*(os.path.join(h, d) for h in homes for d in ("global", "nodejs", ".tools")),
-                        os.environ.get("UV_TOOL_DIR") or f"{top}/.local/share/uv/tools",
+                        os.environ.get("UV_TOOL_DIR") or os.path.join(os.environ.get("XDG_DATA_HOME") or f"{top}/.local/share", "uv/tools"),
                         *([venv] if os.path.isfile(f"{venv}/pyvenv.cfg") else []),
                         *(p for p in sys.path if os.path.isabs(p))])
 

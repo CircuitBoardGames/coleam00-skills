@@ -17,6 +17,7 @@ same class of mistake as counting a skipped check as a passed one.
 """
 from __future__ import annotations
 import fnmatch
+import glob
 import os
 import re
 import sys
@@ -80,13 +81,15 @@ PROTECTED += [
 # WHAT THE FACTORY ITSELF KNOWS, as files of the root checkout: who is in the queue, what was validated, what holds a
 # merge, the stop button, its worktrees, builds and logs. A merged branch could write there what it likes: a record of a
 # PR that nobody opened, one that nothing can parse and that ends every tick, or, in place of a directory, a link to
-# nowhere. In lower case, and matched so, because on a Mac `.Factory` is the same directory.
+# nowhere. In lower case, and matched so, because on a Mac `.Factory` is the same directory. What stands below one of
+# these names is meant too, and `*` ends at a slash. If your project has a `builds/` of its own, take it off this list
+# and give BUILDS in deploy.sh another name.
 #
 # Not in PROTECTED, because the factory writes these in the root checkout all the time: only what the BRANCH committed
 # is looked at, against main. So records that are in git already refuse nobody.
-OWN_STATE = [".factory/*", ".worktrees/*", "builds/*", "factory-*.log", "factory.log"]
+OWN_STATE = [".factory", ".worktrees", "builds", "factory-*.log", "factory.log"]
 # The queue, where it is files. On GitHub `issues` is a directory like any other.
-OWN_STATE_FILES = ["issues", "issues/*.md", "issues/*.md/*"]
+OWN_STATE_FILES = ["issues/*.md"]
 # Settings that name one more such file.
 OWN_STATE_SETTINGS = ["FACTORY_STOP_FILE", "FACTORY_E2E_FLOOR_FILE"]
 # FACTORY_RULES.md 7.4 has the nodes write down an open decision here. The answers are a human's.
@@ -181,33 +184,44 @@ def matches(path: str, patterns: list[str]) -> bool:
                for pat in patterns)
 
 
-def answers(blob: str) -> list[str] | None:
-    """The lines under each `Answered` heading of a decisions file, or None when it cannot be read."""
+def text_of(blob: str) -> list[str] | None:
+    """The lines of a file in git, none for one that is not there, or None when it cannot be read."""
     rc, text = git("cat-file", "blob", blob) if blob.strip("0") else (0, "")
-    out, depth = [], 0
-    for line in text.splitlines():
+    return None if rc else [line.rstrip() for line in text.splitlines()]
+
+
+def only_asks(was: list[str] | None, now: list[str] | None) -> bool:
+    """Does the branch only add open decisions? Then every old line is still there, in its order, and no new one is an
+    answer: marked as one, below a heading `Answered`, or a section of its own. A file that is new may have sections."""
+    if was is None or now is None:
+        return False
+    old, depth = 0, 0
+    for line in now:
         heading = re.match(r" {0,3}(#+)(.*)", line)
         if heading and (not depth or len(heading[1]) <= depth):
-            depth = len(heading[1]) if re.search(r"\banswered\b", heading[2], re.I) else 0
-        if depth and line.strip():
-            out.append(line.rstrip())
-    return None if rc else out
+            depth = len(heading[1]) if re.match(r"\W*answered\b", heading[2], re.I) else 0
+        if old < len(was) and line == was[old]:
+            old += 1
+        elif heading and not was:
+            continue
+        elif line and (depth or heading and len(heading[1]) < 3 or re.match(r" {0,3}(=+|-+)$", line)
+                       or re.search(r"(^|\*\*|__)\W*(answer(ed)?|decided)\b\W*:", line, re.I)):
+            return False
+    return old == len(was)
 
 
 def own_state(path: str, meta: list[str], files: bool) -> bool:
     """Is this change of the branch one to what the factory itself knows? `meta` is git's: modes, blobs, status."""
-    p = path.replace("\\", "/").lower()
-    named = [os.path.relpath(os.path.join(ROOT, v), ROOT).lower()
+    p = path.replace("\\", "/").casefold()
+    named = [glob.escape(os.path.relpath(os.path.join(ROOT, v), ROOT).casefold())
              for v in (os.environ.get(n) for n in OWN_STATE_SETTINGS) if v]
-    # `x` itself is a link or a file in place of the directory `x/`.
-    if any(f"{n}/".startswith(f"{p}/") for n in named) or any(
-            fnmatch.fnmatchcase(p, pat) or f"{p}/*" == pat for pat in OWN_STATE + OWN_STATE_FILES * files):
+    # Part by part, as far as both go: so also a link or a file in place of a directory above one of them, and what
+    # stands below one. A directory in place of the stop file would be a stop button that does nothing.
+    if any(all(map(fnmatch.fnmatchcase, p.split("/"), name.split("/")))
+           for name in OWN_STATE + OWN_STATE_FILES * files + named):
         if p.startswith(".factory/runs/"):
             return False                      # tripwire.py refuses these, and says why
-        if path == DECISIONS and "120000" not in meta[1]:
-            was, now = answers(meta[2]), answers(meta[3])
-            return was is None or was != now
-        return True
+        return path != DECISIONS or "120000" in meta[1] or not only_asks(text_of(meta[2]), text_of(meta[3]))
     return False
 
 
