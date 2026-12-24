@@ -367,10 +367,11 @@ refuse_unfiltered_files() {    # refuse_unfiltered_files <worktree>
 }
 
 # Would git ignore a new file beside each one it tracks here? No lap could add one then, as with a `*`.
+# `--no-index`, because a tracked `new-app.py` is not ignored whatever the .gitignore says.
 ignores_all_that_is_new() {    # ignores_all_that_is_new <checkout>
   local new ignored
   new="$(git -C "$1" ls-files | sed 's|[^/]*$|new-&|')"
-  ignored="$(printf '%s\n' "$new" | git -C "$1" check-ignore --stdin)" || return 1
+  ignored="$(printf '%s\n' "$new" | git -C "$1" check-ignore --no-index --stdin)" || return 1
   [ "$(printf '%s\n' "$new" | wc -l)" -eq "$(printf '%s\n' "$ignored" | wc -l)" ]
 }
 
@@ -769,14 +770,15 @@ case "$WORKFLOW" in
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
 
     # The pre-flight asks this of the root checkout at every lap, so a branch that drops one stops all of them once it
-    # is merged. Only when the branch changed what decides it: main's own .gitignore may be not committed yet. That is a
-    # .gitignore, the file itself, which is not ignored once it is tracked, or a link in place of a directory above it.
-    DECIDES=(':(glob)**/.gitignore')
+    # is merged. Only when the branch changed what decides it: main's own .gitignore may be not committed yet. That is the
+    # .gitignore at the top, the file itself, which is not ignored once it is tracked, or anything in a directory above it: a
+    # link in its place, or a .gitignore. In any letters, because on a Mac `Config` is the same directory as `config`.
+    DECIDES=(':(icase,literal).gitignore')
     for f in $FACTORY_SECRET_FILES; do
       f="${f#"$ROOT"/}"
       case "$f" in /*|..|../*|*/..|*/../*) continue ;; esac      # outside, and git stops at such a path
-      DECIDES+=(":(literal)$f")
-      while [ "$f" != "${f%/*}" ]; do f="${f%/*}"; DECIDES+=(":(literal)$f"); done
+      DECIDES+=(":(icase,literal)$f")
+      while [ "$f" != "${f%/*}" ]; do f="${f%/*}"; DECIDES+=(":(icase,literal)$f"); done
     done
     CHANGED="$(git diff --name-only "$BASE...$CHECKOUT" -- "${DECIDES[@]}")" \
       || escalate "could not ask git whether $BRANCH changes what is git-ignored"
@@ -788,10 +790,14 @@ case "$WORKFLOW" in
           || { prepare_worktree_path "$WT"
                escalate "with this branch $f is no longer git-ignored. Merged, it would stop every later lap at the pre-flight. Put its line back in .gitignore and take the file or link of that name out of the branch; or, if the line is only in your own checkout, commit it on $BASE"; }
       done
-      if ignores_all_that_is_new "$WT" && ! ignores_all_that_is_new "$ROOT"; then
-        prepare_worktree_path "$WT"
-        escalate "with this branch git ignores every new file. Merged, no later lap could add one. Take the line that does it, such as '*', out of .gitignore"
-      fi
+    fi
+    # Main may do so already, and then it is no doing of this branch. Asked in the same tree: your own checkout may be behind.
+    if ignores_all_that_is_new "$WT"; then
+      git -C "$WT" checkout -q -f --detach "$BASE" || { prepare_worktree_path "$WT"; escalate "could not check out $BASE"; }
+      ignores_all_that_is_new "$WT" \
+        || { prepare_worktree_path "$WT"
+             escalate "with this branch git ignores every new file. Merged, no later lap could add one. Take the line that does it, such as '*', out of .gitignore"; }
+      git -C "$WT" checkout -q -f --detach "$CHECKOUT" || { prepare_worktree_path "$WT"; escalate "could not check out $CHECKOUT"; }
     fi
 
     # Governance from the BASE branch, before the branch under review is read. On GitHub

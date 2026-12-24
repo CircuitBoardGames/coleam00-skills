@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 from test_a_hold_outlives_the_tick import PR, held  # noqa: F401
-from test_holdout_isolation import AGENT, _bwrap, _git, needs_bwrap, repo  # noqa: F401
+from test_holdout_isolation import AGENT, CI, _bwrap, _git, needs_bwrap, repo  # noqa: F401
 from test_one_merge_at_a_time import _state
 
 pytestmark = needs_bwrap
@@ -211,9 +211,9 @@ def test_a_record_that_an_earlier_lap_left_is_not_this_laps__control(repo):  # n
 
 
 # ------------------------------------------------------------------ what the pre-flight of every later lap asks
-def _ignores(r, change):
+def _ignores(r, change, **bring):
     """An open PR whose .gitignore is `change` of main's."""
-    pr = _open(r)
+    pr = _open(r, **bring)
     _git(r.root, "checkout", "-q", "factory/0001-widget")
     text = (r.root / ".gitignore").read_text()
     (r.root / ".gitignore").write_text(change(text))
@@ -239,19 +239,44 @@ def test_a_branch_that_ignores_every_new_file_goes_to_a_human(repo, lines):  # n
     assert not repo.node_log.exists() and not list((repo.root / ".worktrees").glob("*")), out
 
 
-@pytest.mark.parametrize("lines", ["dist/\n", "*.py\n", "*\n!*/\n!*.py\n"], ids=["one-more", "a-kind", "all-but-a-kind"])
+def test_a_tracked_file_with_the_name_that_is_asked_about_hides_nothing(repo):  # noqa: F811
+    """git calls no tracked file ignored, so with `new-app.py` beside `app.py` a branch passed with its `*`."""
+    _put(repo, "app.py")
+    repo.commit("app")
+    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "*\n", bring="new-app.py"))
+    assert rc == 3 and "git ignores every new file" in out, out
+
+
+def test_a_gitignore_further_down_that_ignores_the_rest_goes_to_a_human(repo):  # noqa: F811
+    _put(repo, "src/app.py")
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + "/*\n!/src/\n")
+    repo.commit("only src", "-f")
+    rc, out = repo.flow("validate-pr", _open(repo, bring="src/.gitignore", text="*\n"))
+    assert rc == 3 and "git ignores every new file" in out, out
+
+
+@pytest.mark.parametrize("lines", ["dist/\n", "*.py\n", "*\n!*/\n!*.py\n", "/*\n!/harness/\n"],
+                         ids=["one-more", "a-kind", "all-but-a-kind", "all-but-a-directory"])
 def test_a_branch_that_ignores_some_more_files_is_validated__control(repo, lines):  # noqa: F811
     """PASSES ON BASE: a .gitignore is an ordinary file as long as the secrets stay in it."""
     rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + lines))
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
 
 
-def test_a_gitignore_that_names_each_file_of_the_project_may_change__control(repo):  # noqa: F811
+@pytest.mark.parametrize("behind", [False, True], ids=["up-to-date", "your-checkout-is-behind"])
+def test_a_gitignore_that_names_each_file_of_the_project_may_change__control(repo, behind):  # noqa: F811
     """PASSES ON BASE: main ignores every other new file already, and that is no doing of this branch."""
+    older = (repo.root / ".gitignore").read_text()
     _put(repo, ".gitignore", "*\n!app.py\n")
+    _put(repo, "harness/ci.py", "import os\nprint('WIDGET', os.path.exists('widget.py'))\n" + CI)
     repo.commit("ignore", "-f")
-    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "!widget.py\n"))
+    pr = _ignores(repo, lambda text: text + "!widget.py\n")
+    if behind:
+        _put(repo, ".gitignore", older)
+    rc, out = repo.flow("validate-pr", pr)
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
+    (log,) = (repo.root / ".factory/runs").glob("*/gate.log")
+    assert "WIDGET True" in log.read_text(), "what was checked is main and not the branch"
 
 
 def test_a_line_that_only_your_own_gitignore_has_parks_no_pr__control(repo):  # noqa: F811
@@ -260,6 +285,22 @@ def test_a_line_that_only_your_own_gitignore_has_parks_no_pr__control(repo):  # 
     _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + ".npmrc\n")
     rc, out = repo.flow("validate-pr", pr, FACTORY_SECRET_FILES=".env .npmrc")
     assert rc == 0 and "CHANGES_REQUESTED" in out, out
+
+
+def test_a_gitignore_that_decides_nothing_parks_no_pr_for_such_a_line(repo):  # noqa: F811
+    pr = _open(repo, bring="docs/.gitignore", text="out/\n")
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + ".npmrc\n")
+    rc, out = repo.flow("validate-pr", pr, FACTORY_SECRET_FILES=".env .npmrc")
+    assert rc == 0 and "CHANGES_REQUESTED" in out, out
+
+
+def test_a_gitignore_beside_the_secret_that_lets_it_through_goes_to_a_human__control(repo):  # noqa: F811
+    """PASSES ON BASE: every .gitignore was looked at there, and now the top one and those above a secret."""
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + "key.txt\n")
+    repo.commit("ignore")
+    pr = _open(repo, bring="config/deep/.gitignore", text="!key.txt\n")
+    rc, out = repo.flow("validate-pr", pr, FACTORY_SECRET_FILES=".env config/deep/key.txt")
+    assert rc == 3 and "config/deep/key.txt is no longer git-ignored" in out, out
 
 
 @pytest.mark.parametrize("secret, brings", [(".npmrc", ".npmrc"), ("config/key.txt", "config"), ("{root}/.npmrc", ".npmrc")],
