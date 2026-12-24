@@ -154,3 +154,29 @@ def test_a_record_that_the_runner_refuses_does_not_get_into_the_queue(repo, was,
     rc, out = repo.flow("implement-issue", "issues/0001-widget.md")
     assert rc == 3 and "ESCALATE: " in out and "the PR record at .factory/prs/0001-widget.md" in out, out
     assert repo.sh("python", "factory/state.py", "next") == (0, "triage\tissues/0002-widget.md\n")
+
+
+# ------------------------------------------------------------------ what the pre-flight of every later lap asks
+def _ignores(r, change):
+    """An open PR whose .gitignore is `change` of main's."""
+    pr = _open(r)
+    _git(r.root, "checkout", "-q", "factory/0001-widget")
+    text = (r.root / ".gitignore").read_text()
+    (r.root / ".gitignore").write_text(change(text))
+    _git(r.root, "commit", "-q", "-a", "-m", "ignore")
+    _git(r.root, "checkout", "-q", "main")
+    return pr
+
+
+def test_a_branch_that_stops_ignoring_a_secret_goes_to_a_human(repo):  # noqa: F811
+    """Merged, it ended every later lap of every issue at the pre-flight."""
+    pr = _ignores(repo, lambda text: text.replace(".env\n", ""))
+    rc, out = repo.flow("validate-pr", pr)
+    assert rc == 3 and _state(repo, pr) == "state: needs-human" and "with this branch .env is no longer git-ignored" in out, out
+    assert not repo.node_log.exists() and not list((repo.root / ".worktrees").glob("*")), out
+
+
+def test_a_branch_that_ignores_one_more_file_is_validated__control(repo):  # noqa: F811
+    """PASSES ON BASE: a .gitignore is an ordinary file as long as the secrets stay in it."""
+    rc, out = repo.flow("validate-pr", _ignores(repo, lambda text: text + "dist/\n"))
+    assert rc == 0 and "CHANGES_REQUESTED" in out, out

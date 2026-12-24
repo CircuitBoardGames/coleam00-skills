@@ -754,6 +754,16 @@ case "$WORKFLOW" in
     prepare_worktree_path "$WT"
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
 
+    # The pre-flight asks this of the root checkout at every lap, so a branch that drops one stops all of them once it
+    # is merged. Only when the branch changed such a file: main's own may be not committed yet.
+    if [ -n "$(git diff --name-only "$BASE...$CHECKOUT" -- ':(glob)**/.gitignore')" ]; then
+      for f in $FACTORY_SECRET_FILES; do
+        git -C "$WT" check-ignore -q "$f" \
+          || { prepare_worktree_path "$WT"
+               escalate "with this branch $f is no longer git-ignored. Merged, it would stop every later lap at the pre-flight. Put the line back in .gitignore"; }
+      done
+    fi
+
     # Governance from the BASE branch, before the branch under review is read. On GitHub
     # that is origin/main and not the local main -- reading the local copy would judge the
     # branch against whatever this checkout happened to have fetched, which is a rulebook

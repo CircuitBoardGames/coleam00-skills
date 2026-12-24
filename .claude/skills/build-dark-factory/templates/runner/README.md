@@ -219,7 +219,8 @@ A PR whose commits add, change or delete one of these, or put a link in its plac
 file: it ends at `needs-human`, on GitHub closed as well, and the message names the file. If you meant it, merge it by hand.
 What main has in git already, such as PR records you committed, refuses no PR, and neither does what the runner writes in
 the root checkout. One exception: a branch may write down an open decision in `.factory/decisions.md`. What stands under
-`Answered` there is yours.
+`Answered` there is yours. A branch with which a file of `FACTORY_SECRET_FILES` is no longer git-ignored goes to
+`needs-human` as well: merged, it would stop every lap at the pre-flight.
 
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
