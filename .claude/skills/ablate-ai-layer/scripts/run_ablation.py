@@ -501,9 +501,11 @@ def changes_only_hooks(root: Path, name: str, patch: Path) -> bool:
     try:
         with tempfile.TemporaryDirectory(prefix="ablate-patch-") as tmp:
             objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], root).rstrip("\n")
-            # In a file, because git takes the variable for this apart at each colon.
+            # In a file, because git takes the variable for this apart at each colon, and in quotes, because it takes the
+            # file apart at each line break.
             (Path(tmp) / "info").mkdir()
-            (Path(tmp) / "info/alternates").write_bytes(os.fsencode(objects) + b"\n")
+            quoted = re.sub(r'(["\\])', r"\\\1", objects).replace("\n", r"\n")
+            (Path(tmp) / "info/alternates").write_bytes(os.fsencode(f'"{quoted}"\n'))
             env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_OBJECT_DIRECTORY": tmp}
             for step in (["read-tree", "HEAD"], ["apply", "--cached", "--whitespace=nowarn", str(patch)]):
                 git(step, root, env=env)

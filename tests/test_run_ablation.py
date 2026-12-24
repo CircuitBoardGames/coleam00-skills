@@ -1171,7 +1171,8 @@ def test_a_patch_to_a_hook_in_settings_local_json_is_refused_too__control(tmp_pa
     assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.local.json" in out.stderr, out
 
 
-@pytest.mark.parametrize("where, encoding", [("a:b", "utf-8"), ("ab", "utf-8-sig")], ids=["colon-in-the-path", "bom"])
+@pytest.mark.parametrize("where, encoding", [("a:b", "utf-8"), ('a\n"b\\c', "utf-8"), ("ab", "utf-8-sig")],
+                         ids=["colon-in-the-path", "line-break-in-the-path", "bom"])
 def test_a_patch_to_a_hook_is_noticed_in_any_path_and_behind_a_bom(tmp_path, where, encoding):
     """Before the fix the settings could not be read there, and two arms that both ran no hook were paid for."""
     (tmp_path / where).mkdir()
