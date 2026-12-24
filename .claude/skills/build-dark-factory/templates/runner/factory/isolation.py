@@ -169,11 +169,23 @@ STARTUP = """
 """.split()
 
 
-def paths_in(text: str) -> list[str]:
+def paths_in(text: str, ends: str = "") -> list[str]:
     """The absolute paths a piece of shell names. Of its variables HOME and nothing else is filled in: a
-    wrapper's $PWD is wherever this node happens to start."""
+    wrapper's $PWD is wherever this node happens to start. `${NAME:-default}` is read as its default. A
+    character of `ends` ends a path too."""
+    text = text.replace("\0", "")            # a shell skips it, and no path can have one
     text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", text)
-    return [os.path.expanduser(p) for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", text)]
+    text = re.sub(r"\$\{\w+:?[-=]([^{}]*)\}", r"\1", text)
+    return [os.path.expanduser(p) for p in re.findall(rf"(?:~|(?<![\w.])/)[^\s'\"`;|&<>(){{}}{ends}]*", text)]
+
+
+def links_in(dirs) -> list[tuple[str, str, bool]]:
+    """The links in these directories, as `runs_outside`: a command there may be a link to anywhere."""
+    out = []
+    for d in dict.fromkeys(dirs):
+        with contextlib.suppress(OSError), os.scandir(d) as found:
+            out += [("the command", e.path, False) for e in found if e.is_symlink()]
+    return out
 
 
 def other_shells() -> list[tuple[str, str, bool]]:
@@ -188,8 +200,8 @@ def other_shells() -> list[tuple[str, str, bool]]:
             lines = [line for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines()
                      if re.search(r"\bPATH\b|\bpath\s*\+?=|fish_add_path|\beval\b|(^|[\s;&])(\\?\.|source)\s", line)
                      and not line.lstrip().startswith("#")]
-            out += [(f"what {f} names,", p, False) for p in paths_in("\n".join(lines).replace(":", "\n"))]
-    return out
+            out += [(f"what {f} names,", p, False) for p in paths_in("\n".join(lines), ends=":")]
+    return out + links_in(p for _, p, _ in out)
 
 
 def agent_path() -> str | None:
@@ -205,9 +217,7 @@ def runs_outside() -> list[tuple[str, str, bool]]:
     out += [("the PATH entry", p, False) for p in path if p]
     for name in ("PYTHONPATH", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX"):
         out += [(f"the {name} entry", p, True) for p in os.environ.get(name, "").split(os.pathsep) if os.path.isabs(p)]
-    for d in dict.fromkeys(path):            # a command there may be a link to anywhere
-        with contextlib.suppress(OSError), os.scandir(d) as found:
-            out += [("the command", e.path, False) for e in found if e.is_symlink()]
+    out += links_in(path)
     out += [("Python's", p, True) for p in (sys.prefix, sys.base_prefix, site.getusersitepackages(),
                                             *sys.path) if os.path.isabs(p)]
     out.append(("the Python that runs the factory,", sys.executable, False))
@@ -232,21 +242,27 @@ def runs_outside() -> list[tuple[str, str, bool]]:
     return out + other_shells()
 
 
-def pnpm_command_in(store: str) -> str | None:
-    """A file of a command that pnpm installed for you, when `store` is a pnpm store and the two may be one file.
-    pnpm makes hard links where it can, so who writes the store in place writes the command, wherever that is."""
-    if not (glob.glob(os.path.join(glob.escape(store), "files")) or glob.glob(os.path.join(glob.escape(store), "v*/files"))):
-        return None
+def hard_linked(dirs) -> dict[tuple[int, int], str]:
+    """The files below `dirs` that have another name somewhere, by what makes them one file: device and inode."""
+    out = {}
+    for d in dirs:
+        for at, _, files in os.walk(d):
+            for f in files:
+                with contextlib.suppress(OSError):
+                    st = os.lstat(os.path.join(at, f))
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                        out[st.st_dev, st.st_ino] = os.path.join(at, f)
+    return out
+
+
+def installed_by_link() -> dict[tuple[int, int], str]:
+    """As `hard_linked`: the commands pnpm installed for you, and the modules of the Python that runs the factory.
+    pnpm and uv make hard links to their store or cache where they can, so who writes a file there in place
+    writes the installed one, wherever that is."""
     top = os.path.expanduser("~")
-    for home_ in dict.fromkeys([*safe_path().split(os.pathsep), f"{top}/.local/share/pnpm", f"{top}/Library/pnpm"]):
-        for d in ("global", "nodejs", ".tools"):
-            for at, _, files in os.walk(os.path.join(home_, d)):
-                for f in files:
-                    with contextlib.suppress(OSError):
-                        st = os.lstat(os.path.join(at, f))
-                        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1 and st.st_dev == os.stat(store).st_dev:
-                            return os.path.join(at, f)
-    return None
+    homes = dict.fromkeys([*safe_path().split(os.pathsep), f"{top}/.local/share/pnpm", f"{top}/Library/pnpm"])
+    return hard_linked([*(os.path.join(h, d) for h in homes for d in ("global", "nodejs", ".tools")),
+                        *(p for p in sys.path if os.path.isabs(p))])
 
 
 def check_nothing_that_runs_is_writable() -> None:
@@ -254,12 +270,6 @@ def check_nothing_that_runs_is_writable() -> None:
     wall, with your rights. So nothing that runs out there may lie where a node can write."""
     grants = [(p, os.path.realpath(p)) for p in listed("FACTORY_SANDBOX_WRITE")]
     free = [(p, os.path.realpath(p)) for p in always_writable()]
-    for p, w in grants:
-        command = pnpm_command_in(w)
-        if command:
-            raise Refused(f"FACTORY_SANDBOX_WRITE names {p}, a pnpm store, and pnpm has hard links to its store in "
-                          f"the commands it installed for you, such as {command}, so a node could replace what the "
-                          f"runner runs. Give the factory a store of its own (pnpm's `store-dir`)")
     for what, path, below in runs_outside():
         names, real = steps(path), os.path.realpath(path)
         for p, w in grants:
@@ -272,6 +282,13 @@ def check_nothing_that_runs_is_writable() -> None:
             if any(f"{n}/".startswith(f"{w}/") for n in names):
                 raise Refused(f"{what} {path} lies in {p}, which every node can write, so a node "
                               f"could replace what the runner runs or loads from there. Move it")
+    installed = installed_by_link() if grants else {}
+    for p, w in grants if installed else []:
+        both = next((installed[f] for f in hard_linked([w]) if f in installed), None)
+        if both:
+            raise Refused(f"FACTORY_SANDBOX_WRITE names {p}, and a file in it is also {both}, by a hard link as pnpm "
+                          f"and uv make them, so a node could replace what the runner or you run. Give the factory a "
+                          f"store or cache of its own (pnpm's `store-dir`, uv's `UV_CACHE_DIR`)")
 
 
 # ------------------------------------------------------------------------------ check
@@ -964,8 +981,10 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[:1] == ["gate"] and len(argv) > 3 and argv[2] == "--":
             return gate(Path(os.path.realpath(argv[1])), argv[3:])
-    except (Refused, OSError) as e:            # a full disk is no more a pass than a leak is
-        print(f"HOLDOUT_REFUSED: {e}")
+    except (Refused, OSError, RecursionError) as e:      # a full disk is no more a pass than a leak is
+        deep = ("a directory in the tree or in a cache that FACTORY_SANDBOX_WRITE names is nested too deep to be "
+                "copied. Find it and delete it")
+        print(f"HOLDOUT_REFUSED: {deep if isinstance(e, RecursionError) else e}")
         if argv[0] == "gate":
             print("GATE_FAILED: isolation")
         return 1

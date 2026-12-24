@@ -341,7 +341,10 @@ does not take it back.
   cache that holds one of the places where tools put commands in a home (`COMMANDS` in `isolation.py`), or
   what a line about `PATH` in your shells' startup files names, or a file those load. A directory of
   commands that is on `PATH` only by way of a variable, or in another program's settings, is not found: do
-  not name one as a cache. A pnpm store is refused when pnpm has linked commands to it: use one of its own.
+  not name one as a cache. A pnpm store or uv cache is refused when a file in it is, by a hard link, also one of
+  the commands pnpm installed for you or a module of the Python that runs the factory: use one of its own
+  (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache, such as uv's tools and your other
+  virtual environments, are not looked at.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The

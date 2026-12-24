@@ -1,0 +1,115 @@
+"""build-dark-factory: what the review of the fixes for tickets #76, #77, #78 and #80 found.
+
+Tickets CircuitBoardGames/coleam00-skills#76, #77, #78 and #80. A pnpm store of its own was refused, which is what the
+refusal told people to use. A NUL byte hid a changed requirements file from the judge. At level 1 nothing limited the
+open PRs. A link in ~/.local/bin, or a path written `${XDG_CACHE_HOME:-$HOME/.cache}/x`, led a node to what the next
+shell runs. A merge that waited too long, or met staged files, parked PRs that nothing was wrong with. Every home, key
+and token here is made up."""
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+from test_a_hold_outlives_the_tick import CLEAN, PR, held  # noqa: F401
+from test_guard_sees_every_path import branch  # noqa: F401
+from test_holdout_isolation import _bwrap, _git, needs_bwrap, repo  # noqa: F401
+from test_node_home_and_runner_python import _settings, at_home  # noqa: F401
+from test_one_merge_at_a_time import BEFORE_THE_COMMIT_IS_COMPARED, _pause_before, _paused, _state, _wait, holder  # noqa: F401
+from test_small_points_of_the_third_review import _pnpm, _write
+
+
+# ------------------------------------------------------------------ a cache that shares files with what is installed
+@needs_bwrap
+def test_a_pnpm_store_of_its_own_is_granted_beside_a_linked_command(at_home):  # noqa: F811
+    r = at_home
+    _, env = _pnpm(r, link=True)
+    store = r.home / "factory-store"
+    _write(store / "v10/files/ab/cdef", "the program\n")
+    os.link(store / "v10/files/ab/cdef", r.home / "a-project-of-yours")      # links of its own are no matter
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE=str(store), **env)
+    assert "sandbox" in said and str(store) in said["sandbox"]["filesystem"]["allowWrite"], said
+
+
+@needs_bwrap
+def test_a_uv_cache_that_holds_the_runners_own_modules_is_refused(at_home):  # noqa: F811
+    """uv makes hard links from its cache into a virtual environment; here one is made by hand."""
+    r = at_home
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(r.home / "venv")], check=True)
+    [site] = (r.home / "venv/lib").glob("python3*/site-packages")
+    _write(r.home / ".cache/uv/archive-v0/x/startup.pth", "")
+    _write(r.home / "own-uv/archive-v0/x/startup.pth", "")
+    os.link(r.home / ".cache/uv/archive-v0/x/startup.pth", site / "startup.pth")
+    tree = r.tree()
+
+    def ask(grant):
+        return r.sh(str(r.home / "venv/bin/python"), "factory/isolation.py", "settings", str(tree),
+                    str(r.root / ".factory/runs/x"), FACTORY_SANDBOX_WRITE=grant)
+    rc, out = ask("~/own-uv")
+    assert rc == 0, "control: " + out
+    rc, out = ask("~/.cache/uv")
+    assert rc == 1 and f"{site}/startup.pth, by a hard link" in out and "UV_CACHE_DIR" in out, out
+
+
+# ------------------------------------------------------------------ what your other shells run
+@needs_bwrap
+def test_a_command_that_is_a_link_into_the_grant_is_found_with_a_short_path(at_home):  # noqa: F811
+    r = at_home
+    tool = r.home / ".local/share/uv/python/x/bin/python"
+    _write(tool, "#!/bin/sh\n")
+    (r.home / ".local/bin").mkdir(parents=True)
+    (r.home / ".local/bin/python").symlink_to(tool)
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.local/share/uv")
+    assert f"the command {r.home}/.local/bin/python" in said, said
+
+
+P10K = 'source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"\n'
+
+
+@needs_bwrap
+@pytest.mark.parametrize("grant, line", [(".cache", P10K), (".cache/zsh", ". ${XDG_CACHE_HOME:-~/.cache}/zsh/init.zsh\n"),
+                                         ("w", "export PATH=${MORE:=/opt/x:${HOME}/w/cmd}:$PATH\n")],
+                         ids=["powerlevel10k", "below-the-default", "in-a-default"])
+def test_a_path_behind_a_default_is_read(at_home, grant, line):  # noqa: F811
+    """`in-a-default` PASSES ON BASE."""
+    r = at_home
+    (r.home / grant).mkdir(parents=True)
+    _write(r.home / ".zshrc", line)
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE=f"~/{grant}")
+    assert f"what {r.home}/.zshrc names, {r.home}/{grant}/" in said, said
+
+
+@needs_bwrap
+def test_a_cache_beside_such_a_path_is_still_granted__control(at_home):  # noqa: F811
+    """PASSES ON BASE."""
+    r = at_home
+    (r.home / ".cache/pre-commit").mkdir(parents=True)
+    _write(r.home / ".zshrc", P10K)
+    assert "sandbox" in _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.cache/pre-commit")
+
+
+@needs_bwrap
+def test_a_nul_byte_in_a_startup_file_ends_no_check(at_home):  # noqa: F811
+    r, tree = at_home, at_home.tree()
+    _write(r.home / ".bashrc", "export PATH=$HOME/w/cmd\0:$PATH\n")
+    (r.home / "w").mkdir()
+    assert "sandbox" in _settings(r, tree)
+    said = _settings(r, tree, FACTORY_SANDBOX_WRITE="~/w")
+    assert f"{r.home}/w/cmd" in said and "Traceback" not in said, said
+
+
+@needs_bwrap
+def test_a_cache_nested_very_deep_ends_the_gate_with_its_line(at_home):  # noqa: F811
+    r = at_home
+    here = os.getcwd()
+    try:
+        os.chdir(r.home / "cache")
+        for _ in range(1100):
+            os.mkdir("d")
+            os.chdir("d")
+        os.chdir(here)
+        rc, out = r.isolation("gate", ".", "--", "python", "harness/ci.py")
+    finally:
+        os.chdir(here)
+        subprocess.run(["rm", "-rf", str(r.home / "cache/d")], check=True)
+    assert rc == 1 and "nested too deep" in out and "GATE_FAILED: isolation" in out and "Traceback" not in out, out

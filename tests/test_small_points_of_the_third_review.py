@@ -78,7 +78,7 @@ def test_but_not_one_that_shares_files_with_an_installed_command(at_home, path):
     """A hard link is the same file: a write into the store is a write into the command."""
     home, env = _pnpm(at_home, link=True)
     said = _settings(at_home, at_home.tree(), FACTORY_SANDBOX_WRITE=f"{home}/store", **(env if path else {}))
-    assert "pnpm has hard links to its store" in said and "global/5/node_modules/tool/cli.js" in said, said
+    assert "by a hard link as pnpm" in said and "global/5/node_modules/tool/cli.js" in said, said
 
 
 @needs_bwrap
