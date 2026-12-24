@@ -123,7 +123,7 @@ def test_a_merge_by_hand_has_the_caps_of_config_sh_and_yours_win(held):  # noqa:
     held.write("factory/guard.py", "import os\nprint('CAPS', *(os.environ.get(f'FACTORY_{n}') for n in "
                                    "('SIZE_CAP', 'FILE_CAP', 'BINARY_CAP_KB', 'AUTONOMY')))\n")
     held.record("passed")
-    rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_FILE_CAP="99", FACTORY_AUTONOMY="1")
+    rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_FILE_CAP="99", FACTORY_SIZE_CAP="", FACTORY_AUTONOMY="1")
     assert rc == 0 and "CAPS 501 99 1025 1\n" in out and "MERGE_NOTE" not in out, out
 
 
@@ -134,11 +134,13 @@ def test_a_merge_by_hand_waits_as_long_as_config_sh_says(held, holder):  # noqa:
     assert rc == 75 and "for 0s" in out, out
 
 
-def test_a_config_sh_that_cannot_be_read_is_said(held):  # noqa: F811
-    held.write("factory/config.sh", "FACTORY_SIZE_CAP=0\nif\n")
+@pytest.mark.parametrize("text", ["FACTORY_SIZE_CAP=0\nif\n", "exit 0\n", "FACTORY_SIZE_CAP=500\nreturn 0\n"],
+                         ids=["error", "exit", "return"])
+def test_a_config_sh_that_cannot_be_read_is_said(held, text):  # noqa: F811
+    held.write("factory/config.sh", text)
     held.record("passed")
     rc, out = held.sh("bash", "factory/merge.sh", PR)
-    assert rc == 0 and out.count("MERGE_NOTE: cannot read factory/config.sh") == 1, out
+    assert rc == 0 and out.count("MERGE_NOTE: factory/config.sh ended early") == 1, out
 
 
 # ------------------------------------------------------------------ GitHub does not say whether a PR can be merged
