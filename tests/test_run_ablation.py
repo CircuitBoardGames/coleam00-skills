@@ -417,6 +417,23 @@ def test_strip_cache_strips_one_page_and_keeps_the_other(tmp_path):
     assert recs[ra.STRIPPED]["stripped_caches"] == ["echo HOT # cache-inject Hot Cache"]
 
 
+@pytest.mark.parametrize("extra, strips, hooks", [
+    (["--strip-cache", "Sess"], "caches (only [2/3]) in the", "in the stripped arm all but [2/3]\n"),
+    (["--strip-cache", "Sess", "--strip-cache", "Hot", "--stripped-plugin", "p@m"], "caches (only [1/3], [2/3]) in the",
+     "in the stripped arm all but [1/3], [2/3]; only the stripped arm enables p@m\n"),
+    ([], "caches in the", "in the stripped arm none\n"),
+], ids=["one", "two-and-plugin", "all"])
+def test_the_plan_names_the_caches_that_each_arm_replays(tmp_path, extra, strips, hooks):
+    """Before the fix it said "control arm only", also where the stripped arm still replays the others."""
+    root = _repo_with_hooks(tmp_path, [f"echo {name} # cache-inject" for name in ("Hot", "Sess", "Third")])
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file", str(task),
+                          "--strip-surface", "caches", "--dry-run", *extra], capture_output=True, text=True)
+    assert out.returncode == 0 and f"strip   {strips} second arm" in out.stdout, out.stdout + out.stderr
+    assert "in the control arm all of them, " + hooks in out.stdout, out.stdout
+
+
 def test_a_strip_cache_matching_no_page_is_an_error_not_an_empty_strip(tmp_path):
     """And it is said before the target repo's hooks run, not after."""
     marker = tmp_path / "ran"

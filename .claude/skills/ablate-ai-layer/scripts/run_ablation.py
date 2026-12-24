@@ -716,12 +716,17 @@ def main() -> int:
     print(f"base    {sha[:12]}" + ("   (WORKING TREE IS DIRTY: worktrees are built from "
                                    "HEAD, so uncommitted edits are NOT under test)"
                                    if is_dirty(root) else ""))
+    # Which of the listed cache hooks the second arm loses, by their number in the list.
+    lost_caches = ", ".join(f"[{n}/{len(cache_commands)}]" for n, c in enumerate(cache_commands, 1)
+                            if not strip_caches or any(t in c for t in strip_caches))
+    stripping = ", ".join(f"caches (only {lost_caches})" if s == "caches" and strip_caches else s
+                          for s in strip_surfaces)
     if patch and strip_surfaces:
-        print(f"strip   {', '.join(strip_surfaces)} in the second arm, which ALSO applies {patch}")
+        print(f"strip   {stripping} in the second arm, which ALSO applies {patch}")
     elif patch:
         print(f"variant {patch} applied in the second arm; the layer is NOT stripped")
     elif strip_surfaces:
-        print(f"strip   {', '.join(strip_surfaces)} in the second arm; the repo layer stays whole in both")
+        print(f"strip   {stripping} in the second arm; the repo layer stays whole in both")
         if "caches" in strip_surfaces:
             print(f"        caches = project SessionStart hooks matching {args.cache_hook_match!r}, "
                   "snapshotted once; every other hook and plugin in the project's settings files is off "
@@ -762,7 +767,9 @@ def main() -> int:
         print("        NOTE: --setting-sources user also stops the project's AGENTS.md/CLAUDE.md "
               "loading in BOTH arms (measured on Opus, claude 2.1.280)")
     elif "caches" in strip_surfaces:
-        print("        hooks: only the cache snapshots, control arm only (+ user-level hooks)")
+        print("        hooks: only the cache snapshots (+ user-level hooks), in the control arm all of them, in "
+              f"the stripped arm {'all but ' + lost_caches if strip_caches else 'none'}"
+              + (f"; only the stripped arm enables {args.stripped_plugin}" if args.stripped_plugin else ""))
     elif args.stripped_plugin:
         print("        hooks: the project's are OFF in both arms (+ user-level hooks); only the stripped arm "
               f"enables {args.stripped_plugin}")
