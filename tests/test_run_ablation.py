@@ -514,6 +514,14 @@ def test_a_cache_hook_without_output_is_reported_with_its_command_and_its_variab
     assert "(25 characters)\n    | " + r"'false # \x1b[2K cache-inject'" in out.stderr and "\x1b" not in out.stderr
 
 
+def test_a_cache_hook_whose_output_is_not_utf8_is_kept_with_replacement_characters(tmp_path):
+    """Before the fix one such byte ended the script in a traceback."""
+    out = _strip_caches(tmp_path, r"printf 'caf\351 caf\303\251\n' # cache-inject", "--run-cache-hooks")
+    snap = tmp_path / "out/cache-snapshots/cache-hook-1.txt"
+    assert "Traceback" not in out.stderr and "running 2 sessions" in out.stdout, out.stdout + out.stderr
+    assert snap.read_text(encoding="utf-8") == "caf\ufffd café\n"
+
+
 def test_a_cache_hook_that_never_ends_is_a_message_not_a_traceback(tmp_path, monkeypatch, capsys):
     """The 120 s are cut to a fraction of one; the stand-in for a session would leave a file."""
     root = _repo_with_hooks(tmp_path, ["exec sleep 20 # \x1b[2K cache-inject"])
@@ -530,8 +538,8 @@ def test_a_cache_hook_that_never_ends_is_a_message_not_a_traceback(tmp_path, mon
                                       f"touch {tmp_path / 'session'}", "--out", str(tmp_path / "out")])
     assert ra.main() == 2
     said = capsys.readouterr().err
-    assert "cache hook 1 did not end within 0.3 s and was stopped" in said and _command_in(said).startswith("exec sleep 20"), said
-    assert "\x1b" not in said
+    assert "cache hook 1 did not end within 0.3 s and was stopped" in said and "\x1b" not in said, said
+    assert _command_in(said).startswith("exec sleep 20"), said
     assert not (tmp_path / "session").exists() and not list(temp.iterdir())      # no session, no tree left
 
 
