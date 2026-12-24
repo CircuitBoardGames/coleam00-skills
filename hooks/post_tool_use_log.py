@@ -55,18 +55,25 @@ MAX_FIELD = 300
 
 # Each pattern keeps what group 1 matched and masks the rest. A value that starts
 # with `$` is a variable's name, not its content, and stays readable. The repeats are
-# bounded so that a long command cannot stall the hook past its timeout.
-_VALUE = r"(?:\"(?!\$)[^\"]*\"|'(?!\$)[^']*'|(?![\"'$])[^\s\"'&;|]+)"
+# bounded so that a long command cannot stall the hook past its timeout. A quote may
+# have a backslash before it: JSON inside a double-quoted argument.
+_VALUE = r"(?:\\{0,3}\"(?!\$)[^\"]*\"|\\{0,3}'(?!\$)[^']*'|(?!\\{0,3}[\"'$])[^\s\"'&;|]+)"
 SECRET_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
     # https://user:token@host, https://token@host, postgres://user:pass@host
     r"(https?://)[^\s/@\"']{1,500}(?=@)",
     r"(\w://[^\s/:@\"']{0,100}:)[^\s/@\"']{1,500}(?=@)",
-    r"(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token|digest)\s+)?)"
-    r"(?!\$|(?:bearer|basic|token|digest)\s)[^\s\"']+",
+    # The scheme stays readable if it is a known one. Any other word may be the secret,
+    # so everything up to the closing quote, or the end of the command, goes.
+    r"(\bauthorization\\{0,3}[\"']?\s{0,9}[:=]\s{0,9}\\{0,3}[\"']?(?:(?:bearer|basic|token|digest)\s+)?)"
+    r"(?!(?:[\w-]{1,40}\s{1,9})?\\?\$)[^\s\"'\\][^\"'\n;&|]*",
     r"(\bbearer\s+)(?!\$)[^\s\"']{8,}",
     # GH_TOKEN=x, X-Api-Key: x, --password=x, "client_secret": "x"
     r"((?:secret|token(?!s|iz)|passw(?:or)?d|credential|api[_-]?key|access[_-]?key|[_-]key(?![a-z]))"
-    r"[\w-]{0,40}[\"']?\s{0,9}[:=](?![:=])\s*)" + _VALUE,
+    r"[\w-]{0,40}(?:\\{0,3}[\"'])?\s{0,9}[:=](?![:=])\s*)" + _VALUE,
+    # KEY=x, DB_PASS=x, MYSQL_PWD=x: only in capitals, as a variable is written.
+    r"((?-i:(?<![A-Za-z0-9])(?:KEY|PASS)=|[A-Z0-9]_PWD=))" + _VALUE,
+    # https://host/?key=x
+    r"([?&](?:key|pass|pwd|auth|sig|signature)=)(?!\$)[^\s\"'&#]+",
     r"((?<![\w-])--[\w-]{0,40}(?:secret|token|passw(?:or)?d|api-?key)\s+)(?!-)" + _VALUE,
     r"(\bcurl\b[^\n|;&]{0,300}?\s(?:-u|--user)\s{0,9}[\"']?[^\s:\"'$]{1,100}:)(?!\$)[^\s\"']+",
     # Tokens that say what they are.

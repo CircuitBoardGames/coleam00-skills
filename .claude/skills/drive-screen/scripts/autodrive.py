@@ -74,7 +74,7 @@ for _s in (sys.stdout, sys.stderr):
 # well known, and cheap to stop on. Anything matching hands control back with the
 # command printed, and you approve it yourself or you do not.
 REFUSE = [
-    (r"\brm\s+(-[\w-]*\s+)*(-\w*[rf]|--(recursive|force|no-preserve-root)\b)",
+    (r"(?<![\w-])rm\s([^\n;|&]*\s)?(-\w*[rf]|--(r|re|rec\w*|f|fo|for\w*|no-p[\w-]*)(?![\w-]))",
      "recursive or forced delete"),
     (r"\brmdir\s+/s", "recursive delete"),
     (r"\bgit\s+push\b.*(--force|-f)\b", "force push"),

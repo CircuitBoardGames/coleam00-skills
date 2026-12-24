@@ -34,12 +34,12 @@ Rules got ignored. Guards did not.
 
 | File | Event | What it does | Blocks? |
 |---|---|---|---|
-| `pre_tool_use_secrets.py` | **PreToolUse** | Refuses any route to a credential (env file, ssh keys, `.pem`, `.aws`, `.netrc`, `.git-credentials`, the `gh`, `gcloud`, Docker, Kubernetes and PyPI logins, a home `.npmrc`, or dumping the process environment) and refuses `rm -rf`, with the flags together, apart, long or quoted. Committed `.env.example` is allowed, and so is setting up from it: `[ -f .env ] \|\| cp .env.example .env`. | **Yes** |
+| `pre_tool_use_secrets.py` | **PreToolUse** | Refuses any route to a credential (env file, ssh keys, `.pem`, `.aws`, `.netrc`, `.git-credentials`, the `gh`, `gcloud`, Docker, Kubernetes and PyPI logins, a home `.npmrc`, or dumping the process environment) and refuses `rm -rf`, with the flags together, apart, long or quoted. Committed `.env.example` is allowed, and so is setting up from it: `[ -f .env ] \|\| cp .env.example .env && chmod 600 .env`. | **Yes** |
 | [`honeytokens/`](honeytokens/) | **PostToolBatch** + PreToolUse + UserPromptSubmit | Fake keys as tripwires. The moment one shows up in anything the agent read, it stops before the model gets another turn and the session locks. Catches what slips past a blocking hook. | **Yes** |
 | `pre_tool_use_dependencies.py` | **PreToolUse** | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies this session. | **Yes** (or injects) |
 | `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`. A greppable audit trail of everything the agent did. Recognisable credentials are masked, and a `.gitignore` beside the log keeps it out of commits. | No |
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. Fenced as untrusted data, because a pull request can write all of it. | No |
-| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. Green only because a test was edited, renamed or deleted, and it blocks too. | **Yes** |
+| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. If a test was edited, renamed or deleted since then, it blocks once more in that turn, then lets the turn end and tells you which files. | **Yes** |
 | `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. | No |
 
 That split is the mental model: **pre = gate, post = log.** Pre-hooks fire before the action, so they can stop
@@ -109,8 +109,10 @@ when you are not, with nothing on screen to tell you otherwise.
 **5. A `Stop` hook without a loop guard will spin.** It blocks the stop, the agent works, tries to stop, gets
 blocked again. Claude Code caps this at **eight consecutive blocks** and then overrides the hook and ends the
 turn with a warning, so it is a bounded spin rather than a true infinite loop, but you have still burned eight
-turns going nowhere. Read `stop_hook_active` from the payload and stand down when it is true. Both `Stop` hooks
-here do.
+turns going nowhere. Read `stop_hook_active` from the payload and stand down when it is true. `stop_notify.py`
+does. `stop_tests_must_pass.py` does not run the suite again on such a stop; it only compares the test files, and
+blocks for them once per turn. So it blocks a turn at most twice, and a turn can still end red, or with changed
+tests: the first is not reported again, the second is shown to you as a message.
 
 **6. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
 because of your shell profile works when you test by hand and fails when the hook runs it. And if your profile
@@ -157,9 +159,9 @@ including code the agent just wrote or a pull request you checked out. It remove
 credentials first, but that is not a sandbox. The tests still run as you, can read your files, and see a password
 inside a variable such as `DATABASE_URL`. Do not enable it on a checkout you would not run by hand.
 
-**The action log can still hold a secret.** `post_tool_use_log.py` masks the shapes it knows: URL logins, bearer
-headers, `KEY=value`, common token prefixes. A password in any other position is logged as typed, so do not commit
-or share `logs/`.
+**The action log can still hold a secret.** `post_tool_use_log.py` masks the shapes it knows: URL logins,
+`Authorization` headers, `KEY=value`, `"password": "value"`, `?key=value`, common token prefixes. A password in any
+other position is logged as typed, so do not commit or share `logs/`.
 
 **Coverage is yours.** The hook is guaranteed to *run*. What it *catches* is only as good as the check you
 wrote. `pre_tool_use_secrets.py` covers three routes to a secret: the env file, the other credential files, and
@@ -170,8 +172,16 @@ It splits a shell line into its commands and reads each one with the quoting res
 `"$(env)"`, `rm -r -f` and `cat .env .env.example` are caught, while `env FOO=1 npm test` and
 `rm -r a && cp -f b c` pass. It still only reads the text. It does not follow variables, aliases or functions
 (`f=.env; cat $f`), and it does not know every route: a bare `set`, PowerShell's `env:` drive, and commands whose
-job is to print a login, such as `gh auth token`, all pass. It also cannot tell a command from a mention of one: a
-quoted string or a heredoc that contains `rm -r -f x` is refused too.
+job is to print a login, such as `gh auth token` or `kubectl config view --raw`, all pass.
+
+The text of a heredoc is checked as commands only if a shell gets it in the same line (`bash <<EOF`,
+`cat <<EOF | sh`). Written to a file it is text, so a Dockerfile with `ENV` lines or a commit message about `env`
+passes, and so does a script that is run afterwards. Some mentions are still refused wherever they stand, because the
+first check is a plain text search: `rm -rf` with the flags joined, `os.environ` and `process.env`, and `.env` in a
+command that does not also name `.env.example`.
+
+The tool logins (`~/.kube/config`, `~/.docker/config.json`, ...) are refused where a command could show them.
+Pointing a tool at one is allowed: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`.
 
 What it deliberately does not cover is the two-step route: nothing stops the agent writing a script that reads
 the environment and then running it, because the run looks innocent. Closing that means inspecting the

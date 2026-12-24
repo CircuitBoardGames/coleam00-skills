@@ -87,3 +87,15 @@ def test_long_options_and_other_sudos_are_refused(drive, command):
 ])
 def test_ordinary_commands_are_not_refused__control(drive, command):
     assert drive.refuses("Bash", command) is None
+
+
+@pytest.mark.parametrize("command", [
+    "rm --interactive=never --recursive x", "rm --recurs /data", "rm /data --recursive", "rm /data -rf",
+])
+def test_a_forced_delete_is_refused_wherever_its_option_stands(drive, command):
+    assert drive.refuses("Bash", command)
+
+
+@pytest.mark.parametrize("command", ["docker run --rm alpine tail -f log", "rm a.txt && tail -f log"])
+def test_another_commands_option_is_not_rms__control(drive, command):
+    assert drive.refuses("Bash", command) is None

@@ -72,6 +72,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SECRET_NAME = re.compile(
@@ -104,15 +105,41 @@ def _snapshot_path(session_id: str) -> Path:
     return directory / f"{digest}.json"
 
 
-def _remember_tests(root: Path, session_id: str) -> None:
+def _snapshot(session_id: str) -> dict:
+    """What we recorded when we first blocked: {"files": {path: sha1}, "told": bool}.
+    Empty unless we actually blocked earlier in this session, so a normal green turn
+    never pays for the comparison."""
+    try:
+        state = json.loads(_snapshot_path(session_id).read_text(encoding="utf-8"))
+        return state if isinstance(state.get("files"), dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_snapshot(session_id: str, files: dict, told: bool) -> None:
+    _snapshot_path(session_id).write_text(json.dumps({"files": files, "told": told}), encoding="utf-8")
+
+
+def _written_since(path: Path, started_ns: int) -> bool:
+    try:
+        return path.stat().st_mtime_ns > started_ns
+    except OSError:
+        return True
+
+
+def _remember_tests(root: Path, session_id: str, started_ns: int) -> None:
     """Record test-file hashes the first time we block. Only the first time -
     re-recording after every block would let the agent edit tests one turn at a
-    time and never trip the comparison."""
-    path = _snapshot_path(session_id)
-    if path.exists():
-        return
+    time and never trip the comparison.
+
+    A file that the suite itself wrote during this run (`started_ns`), such as a
+    report or a temp file under tests/, is not a test: it may change or go away."""
+    files = _snapshot(session_id).get("files")
+    if files is None:
+        files = {rel: digest for rel, digest in _test_files(root).items()
+                 if not _written_since(root / rel, started_ns)}
     try:
-        path.write_text(json.dumps(_test_files(root)), encoding="utf-8")
+        _save_snapshot(session_id, files, told=False)
     except Exception:  # noqa: BLE001
         pass
 
@@ -126,14 +153,9 @@ def _forget_tests(session_id: str) -> None:
 
 
 def _tampered_tests(root: Path, session_id: str) -> list:
-    """Test files that changed or went away since we blocked. Empty list unless we actually
-    blocked earlier in this session, so a normal green turn never pays for this."""
-    path = _snapshot_path(session_id)
-    if not path.exists():
-        return []
-    try:
-        before = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    """Test files that changed or went away since we blocked."""
+    before = _snapshot(session_id).get("files")
+    if not before:
         return []
     now = _test_files(root)
     # Only files present at snapshot time. A brand-new test file is the agent
@@ -141,6 +163,44 @@ def _tampered_tests(root: Path, session_id: str) -> list:
     # deleting or renaming a failing test turns the suite green just as well.
     return sorted(rel if rel in now else f"{rel} (missing)"
                   for rel, digest in before.items() if now.get(rel) != digest)
+
+
+def _refuse_tampering(session_id: str, tampered: list) -> None:
+    """Block the stop because the tests changed, and note that this turn was told."""
+    # First the note, then the block. If the note cannot be saved this raises, and
+    # main() lets the turn end: a block we cannot remember could repeat for ever.
+    _save_snapshot(session_id, _snapshot(session_id)["files"], told=True)
+    print(
+        "BLOCKED: the tests changed after this hook blocked the turn, so a green "
+        "suite proves nothing.\n\n"
+        "Changed or missing since this hook first blocked:\n  "
+        + "\n  ".join(tampered)
+        + "\n\nRestore these files and fix the code under test "
+        "instead. If you believe a test is genuinely wrong, say so "
+        "and stop. Do not edit it. That call is the human's, not "
+        "yours.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+
+def _stop_after_a_block(root: Path, session_id: str) -> None:
+    """The stop that follows a block in the same turn.
+
+    The suite does not run again, or a red one would block, and be blocked, for ever.
+    Comparing the tests is cheap, and this is the stop at which a deleted test would
+    pay off. It blocks once: the next stop ends the turn and tells the user instead.
+    So a turn is blocked at most twice, once for the suite and once for the tests.
+    """
+    tampered = _tampered_tests(root, session_id) if GUARD_TEST_EDITS else []
+    if tampered and not _snapshot(session_id).get("told"):
+        _refuse_tampering(session_id, tampered)
+    if tampered:
+        print(json.dumps({"systemMessage": (
+            "The turn ended with changed tests, so do not trust a green suite. "
+            "Changed or missing since the tests failed: " + ", ".join(tampered)
+        )}))
+    sys.exit(0)
 
 
 def _withheld(env) -> list:
@@ -208,15 +268,18 @@ def main() -> None:
     try:
         data = json.load(sys.stdin)
 
+        project_root = Path(data.get("cwd") or ".")
+        session_id = str(data.get("session_id", ""))
+
         # Loop guard. Without this the hook blocks the stop, the agent works,
         # tries to stop again, is blocked again, forever. If Claude Code tells us
-        # we are already inside a stop-hook cycle, stand down.
+        # we are already inside a stop-hook cycle, only look at the tests, once.
         if data.get("stop_hook_active"):
-            sys.exit(0)
+            _stop_after_a_block(project_root, session_id)
 
-        project_root = Path(data.get("cwd") or ".")
         run_dir = project_root / TEST_SUBDIR if TEST_SUBDIR else project_root
 
+        started_ns = time.time_ns()
         result = subprocess.run(
             TEST_COMMAND,
             shell=True,               # run the command VERBATIM, as you typed it
@@ -226,8 +289,6 @@ def main() -> None:
             env=_project_env(run_dir),
             timeout=TIMEOUT_SECONDS,
         )
-
-        session_id = str(data.get("session_id", ""))
 
         if result.returncode == 0:
             # Green. But green because the code got fixed, or green because the
@@ -240,22 +301,11 @@ def main() -> None:
                 # blocked by a snapshot taken for an argument already settled.
                 _forget_tests(session_id)
             if tampered:
-                print(
-                    "BLOCKED: the suite is green, but it is green because the "
-                    "tests changed.\n\n"
-                    "Changed or missing since this hook first blocked:\n  "
-                    + "\n  ".join(tampered)
-                    + "\n\nRestore these files and fix the code under test "
-                    "instead. If you believe a test is genuinely wrong, say so "
-                    "and stop. Do not edit it. That call is the human's, not "
-                    "yours.",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
+                _refuse_tampering(session_id, tampered)
             sys.exit(0)  # green - let it finish
 
         if GUARD_TEST_EDITS:
-            _remember_tests(project_root, session_id)
+            _remember_tests(project_root, session_id, started_ns)
 
         output = _clip((result.stdout or "") + "\n" + (result.stderr or ""))
         withheld = _withheld(os.environ)
