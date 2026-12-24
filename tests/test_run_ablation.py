@@ -689,8 +689,7 @@ def test_a_patch_that_removes_trailing_blanks_is_read_under_any_git_setting(tmp_
     """Before the fix: a traceback, because reversed the patch adds the blanks and git refused it."""
     root = _repo(tmp_path)
     (root / "a.txt").write_text("one  \n")
-    for args in (["add", "a.txt"], ["commit", "-qm", "a"], ["config", "apply.whitespace", "error"]):
-        subprocess.run(["git", *args], cwd=root, check=True)
+    ra.git(["config", "apply.whitespace", "error"], root)
     patch = tmp_path / "blanks.patch"
     patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one  \n+one\n")
     assert ra.patched_paths(root, patch) == {"a.txt"}
