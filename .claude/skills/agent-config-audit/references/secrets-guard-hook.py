@@ -612,6 +612,18 @@ def _script_at(name: str, args: list):
     return None
 
 
+def _may_start_shell(script: str) -> bool:
+    """True if a script could give its input to a shell: `cd x && sh`, `sudo -i`, `$SHELL`, or no script at all."""
+    def shell(command, use):
+        name = _name_and_args(command)[0]
+        if use == _RUN and (_running(command.words)[0] == "xargs" or not _scripts(command, _DATA, _DATA)):
+            return True
+        return any(word[:1] == "$" or not name and _base(word) in (*_SHELLS, "sudo", "doas")
+                   for word in ([name] if name else command.words))
+    commands = _commands(script)
+    return not commands or any(shell(command, use) for command, use, _ in commands)
+
+
 def _stores_input(script: str) -> bool:
     """True if a shell that is given this script only saves its input: `cd app && cat > Dockerfile`."""
     commands = _commands(script)
@@ -656,7 +668,7 @@ def _uses(line: _Pipeline) -> tuple:
 
 def _scripts(command: _Command, use: int, after: int) -> list:
     """Texts that this command hands to a shell, each with what becomes of the output and
-    whether that shell runs elsewhere."""
+    whether that shell runs elsewhere; 2 if the text is only sent to a program there."""
     name, args = _name_and_args(command)
     scripts = []
     if name == "eval":  # `eval eval x` in one step, or each `eval` is a text of its own
@@ -669,7 +681,10 @@ def _scripts(command: _Command, use: int, after: int) -> list:
         words = args[start:] if name == "ssh" else map(shlex.quote, args[start:])
         scripts.append((" ".join(words), after, True))
     if use == _RUN:
-        scripts += [(text, _DATA, False) for text in command.texts]
+        # An `ENV A=1` that `ssh host docker build -` gets prints nothing.
+        away = 2 * (bool(scripts) and after != _RUN and _running(command.words)[0] != "xargs"
+                    and not _may_start_shell(scripts[0][0]))
+        scripts += [(text, _DATA, away) for text in command.texts]
         if name in ("echo", "printf"):  # `echo "..." | sh`
             scripts.append((" ".join(args).replace("\\n", "\n"), _DATA, False))
     return scripts
@@ -691,8 +706,9 @@ def _commands(text: str, powershell: bool = False) -> tuple:
             after = max(output, _uses(line)[0])
             for command in reversed(line):  # a text goes to the command itself and those after it
                 use = max(after, _use(command, False))
+                command.line = line  # `_prints_env_file` asks where its output goes
                 found.append((command, use, elsewhere))
-                todo += [(script, then, elsewhere or remote)
+                todo += [(script, then, max(elsewhere, remote))
                          for script, then, remote in _scripts(command, use, after)]
                 after = use
     return tuple(found)
@@ -730,13 +746,16 @@ def _prints_variables(command: _Command) -> bool:
     return (_only_names(name, args) or name in _FILTERS) and any(map(_VARIABLE.search, texts))
 
 
-def _prints_env_file(command: _Command, filtered: list) -> bool:
-    """True if a command would show what `--env-file` loads, or is a `docker inspect` that shows it.
-    `filtered` says of each argument of a `jq` or `grep` in the line whether it picks that out."""
+def _prints_env_file(command: _Command) -> bool:
+    """True if a command would show what `--env-file` loads, or is a `docker inspect` that shows it:
+    its format decides, or else the first `jq` or `grep` that it is piped to."""
     name, args = _name_and_args(command)
     if name in _CONTAINERS and "inspect" in (args[:1] if args[:1] != ["container"] else args[1:2]):
-        picks = [_PICKS_ENV.search(arg) for arg in args if "{{" in arg] + filtered
-        return not command.writes and (not picks or any(picks))
+        picks = [arg for arg in args if "{{" in arg]
+        for name, args in map(_name_and_args, command.line[command.line.index(command) + 1:]):
+            if not picks and (name == "jq" or name in _GREPS):
+                picks = [arg for arg in args if arg[:1] != "-"]
+        return not command.writes and (not picks or any(map(_PICKS_ENV.search, picks)))
     if not any(arg.startswith("--env-file") for arg in args):
         return False
     scripts = [_name_and_args(inner) for arg in args if "$" in arg for inner, _, _ in _commands(arg)]
@@ -853,11 +872,8 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
 def _all_shown(commands: tuple) -> list:
     quiet = all(_keeps_names(command) for command, _, _ in commands)
     loads = not any(_prints_variables(command) for command, _, _ in commands)
-    named = [_name_and_args(command) for command, _, _ in commands]
-    filtered = [bool(_PICKS_ENV.search(arg)) for name, args in named if name == "jq" or name in _GREPS
-                for arg in args if arg[:1] != "-"]
-    prints = (any(_prints_env_file(command, filtered) for command, _, _ in commands)
-              or _dumps_environment([(command, use, False) for command, use, _ in commands]))  # `docker exec web env`
+    prints = (any(_prints_env_file(command) for command, _, _ in commands)
+              or _dumps_environment([(command, use, away == 2) for command, use, away in commands]))
     return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads, prints)]
 
 

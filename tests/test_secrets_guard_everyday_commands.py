@@ -107,6 +107,7 @@ def test_flags_that_are_not_rms_are_allowed(code, command):
     "bash <<< env",
     "echo env | bash",
     "cat <<'EOF' | bash\n# it's\nenv\n# that's\nEOF",
+    "ssh h psql <<'EOF' | sh\nenv\nEOF",
 ])
 def test_a_dump_is_refused_behind_quotes_and_options(code, command):
     assert code(command) == 2
@@ -373,7 +374,7 @@ def test_a_long_script_for_another_shell_is_allowed__control():
     ("", 're.fullmatch(r"\\w*c\\w*", "c" * 200000 + "!")'),  # minutes in one call, and no other thread runs meanwhile
     ("del signal.setitimer", "time.sleep(3)"),  # as on Windows
     ("signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])", "time.sleep(3)"),  # a parent can pass that on
-    ("run = lambda main: threading.Thread(target=main).start()", "time.sleep(3)"),
+    ("run = lambda main: threading.Thread(target=main).start()", "time.sleep(3)"),  # but one regex call would hold there
 ], ids=["one-regex-call", "no-signal", "blocked-signal", "other-thread"])
 def test_a_command_that_takes_too_long_to_read_is_refused(prepare, check):
     """Whatever makes it slow. The hook may take a fifth of a second here. The regex case fails on d14f0466ae."""
@@ -430,6 +431,8 @@ STARTED = SETUP + "docker run -d --name x --env-file .env app; "
     STARTED + "docker exec x env",
     STARTED + "docker exec x sh -c 'env | sort'",
     STARTED + "docker inspect x | jq '.[0].Config.Env'",
+    STARTED + "docker inspect x | jq . && grep a b.txt",
+    STARTED + "docker inspect x; grep a b.txt",
     STARTED + "docker inspect x",
     STARTED + "docker container inspect -f '{{json .Config}}' x",
 ])
@@ -511,7 +514,20 @@ def test_an_env_file_is_set_up_on_another_machine_as_here(code, command):
     "docker compose config",
     "docker inspect web >/dev/null 2>&1 || docker run -d --name web --env-file .env app",
     "docker inspect web | jq -r '.[0].State.Status'",
+    "docker inspect -f '{{.State.Status}}' web && curl -s localhost/health | jq .",
+    "docker inspect -f '{{.State.Status}}' web && docker compose logs web | grep -i environment",
+    "docker inspect web --format '{{json .State}}' | jq .",
 ])
 def test_everyday_lines_after_an_env_file_is_loaded_are_allowed(code, command):
-    """PASSES ON BASE: main allows these; d928ca6a53 refused all but `docker compose config`."""
+    """PASSES ON BASE: main allows these; d928ca6a53 or d909cd927d refused all but `docker compose config`."""
     assert code(SETUP + "docker compose --env-file .env up -d && " + command) == 0
+
+
+@pytest.mark.parametrize("receiver", [
+    "ssh h docker build -t x -", "ssh h 'cp Dockerfile b && cat > Dockerfile'", "ssh h psql app",
+    "sudo sh -c 'umask 022; cat > /app/Dockerfile'", "docker compose exec -T db sh -c 'psql -U app'",
+])
+def test_text_for_a_program_on_another_machine_is_no_dump(code, receiver):
+    """PASSES ON BASE: main allows these; d909cd927d refused them."""
+    text = " <<'EOF'\nFROM a\nENV A=1\nDECLARE\nEOF"
+    assert code(receiver + text) == code(SETUP + "docker compose --env-file .env up -d; " + receiver + text) == 0
