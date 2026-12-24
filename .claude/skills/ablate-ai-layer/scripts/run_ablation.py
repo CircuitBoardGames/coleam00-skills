@@ -171,9 +171,9 @@ def cache_hook_commands(root: Path, match: str) -> list[str]:
         settings = json.loads(path.read_text(encoding="utf-8"))
         found = [h.get("command", "") for g in settings.get("hooks", {}).get("SessionStart", [])
                  for h in g.get("hooks", [])]
-        if not all(isinstance(c, str) for c in found):
+        commands = [c for c in found if isinstance(c, str) and match in c]
+        if not commands and not all(isinstance(c, str) for c in found):
             raise TypeError("a command there is not text")
-        commands = [c for c in found if match in c]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         raise RuntimeError(f"cannot read the SessionStart hooks in {path}: {e}") from e
     if not commands:
@@ -408,6 +408,25 @@ def snapshot(root: Path, sha: str, wt: Path, drop: list[str]) -> list[str]:
     return dropped
 
 
+def leaves_out_mcp_json(no_hooks: bool, strip_surfaces: tuple, stripped_plugin: str | None,
+                        runner: str | None) -> bool:
+    """Whether BOTH arms lose the repo's .mcp.json: wherever this script turns the repo's own hooks off.
+    `claude -p` starts the servers that file names without asking, and neither disableAllHooks nor the
+    settings rewrite stops it. With --runner, --no-hooks turns nothing off; the rewrite still happens."""
+    return bool((no_hooks and not runner)
+                or (strip_surfaces and ("caches" in strip_surfaces or stripped_plugin)))
+
+
+def patched_paths(root: Path, patch: Path) -> set[str]:
+    """Every path a patch names. --numstat gives a rename or copy by its new name only, and reversed
+    by its old one; -z leaves the names unquoted. Neither call applies anything."""
+    names: set[str] = set()
+    for direction in ([], ["-R"]):
+        out = git(["apply", *direction, "--numstat", "-z", str(patch)], root)
+        names |= {line.split("\t", 2)[2] for line in out.split("\0") if line}
+    return names
+
+
 def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
             targets: list[dict], model: str | None, runner: str | None,
             timeout: int, keep: bool, no_hooks: bool = False,
@@ -426,9 +445,7 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
     try:
         plain_strip = arm == STRIPPED and not strip_surfaces and not variant_patch
         drop = [t["path"] for t in targets] if plain_strip else []
-        if (no_hooks and not runner) or (strip_surfaces and ("caches" in strip_surfaces or stripped_plugin)):
-            # BOTH arms, wherever the repo's own hooks are off: `claude -p` starts the servers this file
-            # names without asking, and neither disableAllHooks nor the settings rewrite below stops it.
+        if leaves_out_mcp_json(no_hooks, strip_surfaces, stripped_plugin, runner):
             drop.append(".mcp.json")
         rec["removed"] = snapshot(root, sha, wt, drop)
 
@@ -633,6 +650,7 @@ def main() -> int:
         if not any(text in c for c in cache_commands):
             print(f"--strip-cache {text!r} matches no cache hook; nothing to strip", file=sys.stderr)
             return 2
+    no_mcp = leaves_out_mcp_json(args.no_hooks, strip_surfaces, args.stripped_plugin, args.runner)
     if patch:
         check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)
@@ -640,12 +658,17 @@ def main() -> int:
             print(f"The variant patch does not apply to {root}: {check.stderr.strip()}",
                   file=sys.stderr)
             return 2
+        if no_mcp and ".mcp.json" in patched_paths(root, patch):
+            print("The variant patch touches .mcp.json, which these flags leave out of both arms, so it "
+                  "cannot be tested. Take that file out of the patch.", file=sys.stderr)
+            return 2
     elif not targets and not strip_surfaces:
         print(f"No {args.scope}-scope AI layer artifacts under {root}.")
         print("Nothing to ablate, so there is nothing to test.")
         return 1
 
     sha = head_sha(root)
+    mcp_left_out = no_mcp and bool(git(["ls-tree", "--name-only", sha, "--", ".mcp.json"], root).strip())
     print(f"repo    {root}")
     print(f"base    {sha[:12]}" + ("   (WORKING TREE IS DIRTY: worktrees are built from "
                                    "HEAD, so uncommitted edits are NOT under test)"
@@ -676,6 +699,12 @@ def main() -> int:
             print(f"          {d}")
         print("        The stripped arm may fail to build. That is a broken experiment,")
         print("        not an agent regression. Consider --scope always.")
+    mcp_deps = build_dependencies(root, [{"path": ".mcp.json"}]) if mcp_left_out else []
+    if mcp_deps:
+        print("\nBUILD DEPENDENCY WARNING - this repo's own source reads .mcp.json, which BOTH arms lack:")
+        for d in mcp_deps[:5]:
+            print(f"          {d}")
+        print("        Both arms may fail to build or test. That is a broken experiment, not a finding.")
 
     total = args.runs * 2
     print(f"\nplan    {args.runs} control + {args.runs} stripped = {total} agent runs, "
@@ -684,17 +713,21 @@ def main() -> int:
     if args.runner:
         pass
     elif args.no_hooks:
-        print("        hooks OFF in both arms (--no-hooks): hook-injected context is not under test, and "
-              "the repo's .mcp.json is left out")
+        print("        hooks OFF in both arms (--no-hooks): hook-injected context is not under test")
     elif hooks_only:
         print(f"        hooks: ONLY {hooks_only} (+ user-level hooks) in both arms")
         print("        NOTE: --setting-sources user also stops the project's AGENTS.md/CLAUDE.md "
               "loading in BOTH arms (measured on Opus, claude 2.1.280)")
     elif "caches" in strip_surfaces:
-        print("        hooks: only the cache snapshots, control arm only (+ user-level hooks); the repo's "
-              ".mcp.json is left out of both arms")
+        print("        hooks: only the cache snapshots, control arm only (+ user-level hooks)")
+    elif args.stripped_plugin:
+        print("        hooks: the project's are OFF in both arms (+ user-level hooks); only the stripped arm "
+              f"enables {args.stripped_plugin}")
     else:
         print("        hooks ON: a hook that acts on the world fires in every run (see --no-hooks)")
+    if mcp_left_out:
+        print("        .mcp.json is LEFT OUT of both arms: grade every rule that names one of its MCP tools "
+              "n/a, and name it in the report")
     if args.allowed_tools and not args.runner:
         print(f"        allowed tools in both arms: {' '.join(args.allowed_tools)}")
     print("        your working tree is never touched; every run is a throwaway worktree")
@@ -752,7 +785,7 @@ def main() -> int:
         "runs_per_arm": args.runs, "model": args.model,
         "prompt": prompt, "stripped_files": [t["path"] for t in targets],
         "variant_patch": str(patch) if patch else None, "hooks_only": hooks_only,
-        "build_dependency_warnings": deps,
+        "build_dependency_warnings": deps + mcp_deps,
         "runs": [{k: v for k, v in r.items() if k != "diff"} for r in records],
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

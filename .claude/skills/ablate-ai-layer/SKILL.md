@@ -91,11 +91,11 @@ the repo-local `.git/info/exclude` (never an edit to the tracked `.gitignore`).
 session (merges, deploys, notifies, spends), pass `--no-hooks`: it disables every hook in both arms.
 That also removes context a hook injects, so the report must say hook-delivered rules were not under test.
 
-**What of the target repo can still start a command when its hooks are off.** That is `--no-hooks`, `--strip-surface caches`, `--stripped-plugin` and `--hooks-only`. From the Claude Code documentation (`permissions`, "What runs before you trust a folder"; `settings-reference`; `skills`), not measured here. `claude -p` never shows the trust dialog, and every run is in a folder nobody has trusted.
-- **`.mcp.json`: closed.** `claude -p` connects the servers it names without asking, which starts their commands, and `disableAllHooks` does not cover them. The first three modes leave the file out of both arms' trees (`removed` in `summary.json` says so), so the repo's MCP tools are not under test, and a `--variant-patch` that edits the file fails. `--hooks-only` does not load it. MCP servers from the user's own configuration, and from a `--stripped-plugin`, still start.
+**What of the target repo can still start a command when its hooks are off.** That is `--no-hooks`, `--strip-surface caches`, `--stripped-plugin` and `--hooks-only`. From the Claude Code documentation (`permissions`, "What runs before you trust a folder"; `settings-reference`; `skills`; `permission-modes`; `mcp`), not measured here. `claude -p` never shows the trust dialog, and every run is in a folder nobody has trusted.
+- **`.mcp.json`: closed.** `claude -p` connects the servers it names without asking, which starts their commands, and `disableAllHooks` does not cover them. The first three modes leave the file out of both arms' trees (the plan says so, and `removed` of each run in `summary.json`), and refuse a `--variant-patch` that touches it. `--hooks-only` does not load it. **So in all four modes neither arm has the repo's MCP tools: grade every rule that names one of them `n/a`, and name those rules in the report as not under test.** Both arms break such a rule, which otherwise reads as "ignored even when loaded" and gets a good rule deleted. MCP servers from the user's own configuration, from a `--stripped-plugin`, and under `--no-hooks` from an installed plugin that the project's `enabledPlugins` turns on, still start.
 - **Hooks in a tracked agent's frontmatter, and its inline `mcpServers`: do not run** in a folder that was never trusted.
 - **Hooks in a tracked skill's frontmatter: can run** once the agent invokes that skill, in `--strip-surface caches` and `--stripped-plugin`, in both arms. `--no-hooks` turns off project hooks; the documentation does not name a skill's hooks there.
-- **`` !`command` `` lines in a tracked skill or custom command: can run in every mode**, `--no-hooks` included, when it is invoked and its own `allowed-tools` permits the command. The documentation does not say whether a project's skills load at all under `--hooks-only`.
+- **`` !`command` `` lines in a tracked skill or custom command: can run in every mode**, `--no-hooks` included, when it is invoked and the permission check allows the command. Any allow rule does that: the skill's own `allowed-tools`, the user's settings, or `--allowed-tools` given to this script. Built-in read-only commands (`cat`, `grep`) and the file commands that `acceptEdits` approves (`rm`, `mv`, `sed`), which every run uses, need no rule inside the working directory. The setting `"disableSkillShellExecution": true` replaces each such command in user, project and plugin skills and custom commands with a placeholder. This script does not set it, because that would change the layer under test in both arms. All of this was read, not measured. The documentation does not say whether a project's skills load at all under `--hooks-only`.
 - **`env` and helper commands such as `apiKeyHelper` in the project's settings: used under `--no-hooks`**, which leaves those files in place. The other modes drop or do not load them.
 
 So these modes keep out most of what starts by itself, not what a hostile repo can do. For a repo you do not trust, run the whole experiment in a container or as a user with nothing to lose.
@@ -145,7 +145,8 @@ The short version:
 
 1. Turn the always-loaded files into a numbered checklist of testable claims. Mark
    anything unfalsifiable ("write clean code") as exactly that.
-2. Judge every run's diff against every claim: `followed`, `violated`, or `n/a`.
+2. Judge every run's diff against every claim: `followed`, `violated`, or `n/a`. A rule about
+   one of the repo's MCP tools is `n/a` when the plan said `.mcp.json` is left out.
 3. Only then join verdicts back to arms and read the pattern.
 
 ## Step 6. Report

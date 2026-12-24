@@ -577,6 +577,124 @@ def test_an_arm_with_the_repos_hooks_keeps_its_mcp_servers__control(tmp_path, mo
     assert ".mcp.json" in seen[ra.CONTROL] and ".mcp.json" in seen[ra.STRIPPED]
 
 
+# --- what the person is told when .mcp.json leaves both arms ------------------------------------
+
+MCP_SAID = ".mcp.json is LEFT OUT of both arms: grade every rule that names one of its MCP tools n/a"
+PLUGIN = ["--strip-surface", "memory", "--stripped-plugin", "p@m"]
+
+
+def _mcp_cli(tmp_path: Path, *extra: str, mcp: bool = True, files: dict | None = None):
+    """The script itself on a repo with an .mcp.json; `claude` is a stand-in that says it was started."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "claude").write_text(f"#!/bin/sh\necho x >> {tmp_path / 'sessions'}\nls -A > seen.txt\n")
+    (bin_ / "claude").chmod(0o755)
+    root = _repo_with_hooks(tmp_path, ["echo PAGE # cache-inject"])
+    if mcp:
+        (root / ".mcp.json").write_text('{\n"mcpServers": {}\n}\n')
+    for name, text in {"CLAUDE.md": "rules\n", **(files or {})}.items():
+        (root / name).write_text(text)
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp"], root)
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    return subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file", str(task),
+                           "--runs", "1", "--out", str(tmp_path / "out"), *extra], capture_output=True, text=True,
+                          env={**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
+                               "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")})
+
+
+@pytest.mark.parametrize("extra", [
+    ["--no-hooks"], PLUGIN, ["--strip-surface", "caches"], ["--strip-surface", "caches", "--runner", "true"],
+], ids=["no-hooks", "plugin", "caches", "caches-runner"])
+def test_the_plan_says_that_mcp_json_is_out_and_how_to_grade_its_rules(tmp_path, extra):
+    """Without it, a rule about an MCP tool is violated in both arms, reads as ignored, and is deleted."""
+    out = _mcp_cli(tmp_path, *extra, "--dry-run")
+    assert out.returncode == 0 and MCP_SAID in out.stdout, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("extra, mcp", [
+    ([], True), (["--no-hooks", "--runner", "true"], True), (["--no-hooks"], False),
+], ids=["hooks-on", "no-hooks-runner", "no-such-file"])
+def test_the_plan_does_not_say_so_when_nothing_is_left_out__control(tmp_path, extra, mcp):
+    out = _mcp_cli(tmp_path, *extra, "--dry-run", mcp=mcp)
+    assert out.returncode == 0 and ".mcp.json" not in out.stdout, out.stdout + out.stderr
+
+
+def test_the_left_out_file_is_recorded_for_every_run_of_both_arms(tmp_path):
+    out = _mcp_cli(tmp_path, "--no-hooks")
+    assert out.returncode == 0 and MCP_SAID in out.stdout, out.stdout + out.stderr
+    runs = json.loads((tmp_path / "out/summary.json").read_text())["runs"]
+    assert [(r["arm"], ".mcp.json" in r["removed"]) for r in runs] == [(ra.CONTROL, True), (ra.STRIPPED, True)]
+
+
+def test_a_custom_runner_keeps_mcp_json_under_no_hooks_and_loses_it_with_the_caches(tmp_path):
+    """PASSES ON BASE: --no-hooks is ignored with --runner, the settings rewrite is not."""
+    root = _repo_with_hooks(tmp_path, ["true"])
+    (root / ".mcp.json").write_text("{}")
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp"], root)
+    for kw, gone in (({"no_hooks": True}, False), ({"strip_surfaces": ("caches",)}, True)):
+        rec = ra.run_one(root, ra.head_sha(root), ra.CONTROL, 1, "x", [], None, "ls -A > seen.txt", 60, False, **kw)
+        assert ("+.mcp.json" not in rec["diff"].splitlines()) == gone and rec["files_changed"] == ["seen.txt"], rec
+
+
+def test_the_plan_for_a_stripped_plugin_does_not_say_that_hooks_are_on(tmp_path):
+    out = _mcp_cli(tmp_path, *PLUGIN, "--dry-run")
+    assert "hooks ON" not in out.stdout, out.stdout
+    assert "the project's are OFF in both arms" in out.stdout and "enables p@m" in out.stdout, out.stdout
+
+
+def test_source_that_reads_mcp_json_is_warned_about_only_when_the_file_is_left_out(tmp_path):
+    files = {"load.py": 'import json\njson.load(open(".mcp.json"))\n'}
+    out = _mcp_cli(tmp_path, "--no-hooks", "--dry-run", files=files)
+    assert "load.py references .mcp.json" in out.stdout and "BOTH arms lack" in out.stdout, out.stdout
+    (tmp_path / "2").mkdir()
+    out = _mcp_cli(tmp_path / "2", "--dry-run", files=files)
+    assert out.returncode == 0 and "references .mcp.json" not in out.stdout, out.stdout     # control
+
+
+MCP_PATCHES = {
+    "edit": "--- a/.mcp.json\n+++ b/.mcp.json\n@@ -3 +3,2 @@\n }\n+\n",
+    "quoted": '--- "a/\\056mcp.json"\n+++ "b/\\056mcp.json"\n@@ -3 +3,2 @@\n }\n+\n',
+    "rename-away": "diff --git a/.mcp.json b/x.json\nsimilarity index 100%\nrename from .mcp.json\nrename to x.json\n",
+    "rename-to": "diff --git a/CLAUDE.md b/.mcp.json\nsimilarity index 100%\nrename from CLAUDE.md\n"
+                 "rename to .mcp.json\n",
+}
+
+
+@pytest.mark.parametrize("kind", MCP_PATCHES)
+def test_a_patch_that_touches_a_left_out_mcp_json_is_refused_before_a_session_starts(tmp_path, kind):
+    """Before the fix the control runs were paid for, and then the second arm could not apply the patch."""
+    patch = tmp_path / "mcp.patch"
+    patch.write_text(MCP_PATCHES[kind])
+    out = _mcp_cli(tmp_path, "--no-hooks", "--variant-patch", str(patch), mcp=kind != "rename-to")
+    assert not (tmp_path / "sessions").exists() and not (tmp_path / "out").exists()
+    assert out.returncode == 2 and "The variant patch touches .mcp.json" in out.stderr, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("extra, text", [
+    (["--no-hooks"], "--- /dev/null\n+++ b/sub/.mcp.json\n@@ -0,0 +1 @@\n+{}\n"),
+    ([], MCP_PATCHES["edit"]),
+], ids=["another-file", "file-is-kept"])
+def test_other_patches_still_run_both_arms__control(tmp_path, extra, text):
+    """PASSES ON BASE: the refusal is for the root file, and only where that file is left out."""
+    patch = tmp_path / "ok.patch"
+    patch.write_text(text)
+    out = _mcp_cli(tmp_path, *extra, "--variant-patch", str(patch))
+    assert out.returncode == 0 and (tmp_path / "sessions").read_text() == "x\nx\n", out.stdout + out.stderr
+
+
+def test_an_unrelated_hook_that_is_not_text_does_not_refuse_the_run(tmp_path):
+    root = _repo(tmp_path)
+    (root / ".claude").mkdir()
+    (root / ".claude/settings.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"command": ["x"]}, {"command": None}, {"command": "echo HOT # cache-inject"}]}]}}))
+    assert ra.cache_hook_commands(root, "cache-inject") == ["echo HOT # cache-inject"]
+    with pytest.raises(RuntimeError, match="is not text"):       # control: nothing matches, so it says why
+        ra.cache_hook_commands(root, "no-such-page")
+
+
 @pytest.mark.parametrize("linked", [".claude", ".claude/settings.json"])
 def test_a_symlinked_settings_path_never_changes_the_file_it_points_to(tmp_path, linked):
     root = _committed_repo(tmp_path)

@@ -33,6 +33,12 @@ For each (run, rule) pair record exactly one of:
 | `violated` | the diff visibly breaks it |
 | `n/a` | this task never gave the rule an opportunity to apply |
 
+**When `.mcp.json` was left out of both arms, every rule that names one of the repo's MCP tools
+is `n/a`**, whatever the diff shows, and the report names each of these rules as not under test.
+The plan prints it, and `removed` of the control runs in `summary.json` lists the file. The same
+holds under `--hooks-only`, which does not load it. Neither arm had the tool, so both break the
+rule, and the table below would call a good rule "ignored even when loaded".
+
 ## Grade blind
 
 Do not tell the grader which arm a diff came from, and do not grade a diff in the
