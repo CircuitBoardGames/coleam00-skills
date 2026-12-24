@@ -674,7 +674,8 @@ case "$WORKFLOW" in
       CHECKOUT="origin/$BRANCH"
       git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || CHECKOUT="$BRANCH"
     else
-      ISSUE_FILE="$ISSUE_REF"
+      # A copy, as above. The path alone led the judge to the branch's own version, because it starts in that tree.
+      materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF, which the PR record names as its issue"
       CHECKOUT="$BRANCH"
     fi
 
@@ -831,8 +832,7 @@ case "$WORKFLOW" in
     BRANCH="$(read_fm branch "$TARGET")"
     ISSUE_REF="$(read_fm issue "$TARGET")"
     [ -n "$ISSUE_REF" ] || ISSUE_REF="$(read_fm claims-issue "$TARGET")"
-    [ "$GH" -eq 1 ] && { materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"; } \
-                    || ISSUE_FILE="$ISSUE_REF"
+    materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"      # a copy, as in validate-pr
     WT=".worktrees/f$ISSUE_NUM"
     prepare_worktree_path "$WT"
     if [ "$GH" -eq 1 ]; then

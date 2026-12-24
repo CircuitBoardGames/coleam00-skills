@@ -128,3 +128,18 @@ def test_a_passed_pr_that_brings_a_record_is_not_merged(held):  # noqa: F811
     held.record("passed")
     out = held.tick()
     assert "0009-made-up.md: the factory's own state" in out and _state(held) == "state: needs-human" and not held.merged(), out
+
+
+# ------------------------------------------------------------------ the issue as it was filed
+@pytest.mark.parametrize("workflow, node, state", [("validate-pr", "judge", "open"), ("fix-pr", "fix", "failed")])
+def test_a_node_reads_the_issue_that_was_filed_and_not_the_branchs_copy(repo, workflow, node, state):  # noqa: F811
+    (repo.root / f"factory/prompts/{node}.md").write_text(f"NODE {node} {{{{rundir}}}} {{{{issue}}}}")
+    repo.commit("prompt")
+    repo.agent.write_text(AGENT.replace("if name in (", "open(rundir + '/seen', 'w').write(open(root).read())\nif name in (", 1))
+    pr = _open(repo)
+    _put(repo, pr, (repo.root / pr).read_text().replace("state: open", f"state: {state}"))
+    _put(repo, ".factory/findings/-factory-prs-0001-widget-md.json", "{}\n")
+    _put(repo, "issues/0001-widget.md", "---\ntitle: widget\nstate: in-progress\n---\n\nAS IT WAS FILED\n")
+    rc, out = repo.flow(workflow, pr)
+    seen = [p.read_text() for p in (repo.root / ".factory/runs").glob("*/seen")]
+    assert rc == 0 and len(seen) == 1 and "AS IT WAS FILED" in seen[0], (out, seen)
