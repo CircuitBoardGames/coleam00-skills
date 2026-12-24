@@ -380,9 +380,10 @@ does not take it back.
   its like, `${HOME:-/root}`, a list of values, a chain of more than five variables. A directory that only the output of a command or another
   program's settings name is not found: do not name one as a cache. A pnpm store or uv cache is refused when a file
   in it is, by a hard link, also one of the commands pnpm installed for you, a module of the Python that runs the
-  factory, a file the runner starts, such as the agent, or a command in one of those places or on your `PATH`, such as
-  `gh`: use one of its own (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache are not looked at:
-  the modules an agent loads beside itself, uv's tools, your other virtual environments.
+  factory, a file the runner starts, such as the agent, a file of uv's tools or of the virtual environment the agent is
+  in, or a command in one of those places or on your `PATH`, such as `gh`: use one of its own (`store-dir`, `UV_CACHE_DIR`).
+  Other places that share files with a cache are not looked at: your other virtual environments and projects, and the
+  modules beside an agent that is in neither.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The

@@ -292,12 +292,16 @@ def hard_linked(dirs) -> dict[tuple[int, int], str]:
 
 
 def installed_by_link() -> dict[tuple[int, int], str]:
-    """As `hard_linked`: the commands pnpm installed for you, and the modules of the Python that runs the factory.
+    """As `hard_linked`: the commands pnpm installed for you, uv's tools, the agent's virtual environment if it has one,
+    and the modules of the Python that runs the factory.
     pnpm and uv make hard links to their store or cache where they can, so who writes a file there in place
     writes the installed one, wherever that is."""
     top = os.path.expanduser("~")
     homes = dict.fromkeys([*safe_path().split(os.pathsep), f"{top}/.local/share/pnpm", f"{top}/Library/pnpm"])
+    venv = os.path.dirname(os.path.dirname(os.path.realpath(agent_path() or "/")))
     return hard_linked([*(os.path.join(h, d) for h in homes for d in ("global", "nodejs", ".tools")),
+                        os.environ.get("UV_TOOL_DIR") or f"{top}/.local/share/uv/tools",
+                        *([venv] if os.path.isfile(f"{venv}/pyvenv.cfg") else []),
                         *(p for p in sys.path if os.path.isabs(p))])
 
 

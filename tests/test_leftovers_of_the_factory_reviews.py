@@ -235,6 +235,20 @@ def test_a_cache_that_shares_a_file_with_a_plain_command_is_refused(at_home, pla
 
 
 @needs_bwrap
+@pytest.mark.parametrize("place, env", [
+    (".local/share/uv/tools/x", {}), ("tools-of-uv/x", {"UV_TOOL_DIR": "tools-of-uv"}), ("venv", {"FACTORY_AGENT": "venv/bin/agent"})],
+    ids=["uv-tool", "uv-tool-dir", "agent-in-a-venv"])
+def test_a_cache_that_shares_a_module_with_a_tool_or_the_agent_is_refused(at_home, place, env):  # noqa: F811
+    r = at_home
+    _command(r, "w/archive/m.py", f"{place}/lib/m.py")
+    _write(r.home / place / "pyvenv.cfg")
+    _write(r.home / place / "bin/agent", r.agent.read_text())
+    (r.home / place / "bin/agent").chmod(0o755)
+    said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/w", **{k: f"{r.home}/{v}" for k, v in env.items()})
+    assert f"a file in it is also {r.home}/{place}/lib/m.py, by a hard link" in said, said
+
+
+@needs_bwrap
 def test_commands_that_share_a_file_with_each_other_are_no_matter__control(at_home):  # noqa: F811
     """PASSES ON BASE: rustup's cargo and rustc are one file."""
     _command(at_home, ".cargo/bin/cargo", ".cargo/bin/rustc")
