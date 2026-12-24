@@ -302,6 +302,12 @@ case "$DECISION" in
     MUT_NOTE=""
     [ "$MT" -gt 0 ] && MUT_NOTE=", mutations $MC/$MT"
     echo "GATE_PASS pr=$PR_FILE  markers green, e2e steps=$STEPS$MUT_NOTE"
+    # The dial, as orchestrator.sh asks it before its own merge. `! -ge` and not `-lt`: a value
+    # that is not a number must not merge. No hold file: raising the dial to 3 releases the PR.
+    if ! [ "${FACTORY_AUTONOMY:-0}" -ge 3 ]; then
+      echo "GATE_NOTE: FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0} and merging needs 3; the PR is \`passed\` and waits for a human."
+      exit 0
+    fi
     bash factory/merge.sh "$PR_FILE" || fail "merge failed - leaving the PR for a human"
     ;;
   request_changes)

@@ -19,6 +19,7 @@ CONFIG = """
 FACTORY_REQUIRED_MARKERS="SUITE_RAN"
 FACTORY_E2E_FLOOR_FILE=".no-floor.json"
 FACTORY_E2E_FLOOR_KEY="steps"
+FACTORY_AUTONOMY="${FACTORY_AUTONOMY-3}"
 factory_notify() { echo "notified: $*"; }
 """
 
@@ -129,6 +130,16 @@ def test_a_github_pr_that_names_no_issue_with_no_assumptions_still_auto_merges__
     r, merged = _gate(tmp_path, "gh:pr:7", "", None)
     assert "GATE_PASS pr=gh:pr:7" in r.stdout, r.stdout + r.stderr
     assert merged
+
+
+@pytest.mark.parametrize("dial", ["0", "2", "", "three"])
+def test_below_autonomy_3_the_gate_records_the_pass_and_does_not_merge(tmp_path, monkeypatch, dial):
+    """config.sh gives merging to level 3; only orchestrator.sh asked, and the gate merged at any level."""
+    monkeypatch.setenv("FACTORY_AUTONOMY", dial)
+    r, merged = _gate(tmp_path, "gh:pr:7", "gh:issue:3", None)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "GATE_PASS pr=gh:pr:7" in r.stdout and "merging needs 3" in r.stdout, r.stdout + r.stderr
+    assert not merged, f"gate.sh merged at FACTORY_AUTONOMY={dial!r}"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
