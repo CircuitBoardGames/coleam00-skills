@@ -95,7 +95,10 @@ class HttpApp:
         cmd = self.cfg.get("start", "").replace("{port}", str(self.port))
         if not cmd:
             raise AppDidNotStart("driver=http but http.start is empty in harness.config.json")
-        fd, path = tempfile.mkstemp(prefix="app-", suffix=".log")
+        try:
+            fd, path = tempfile.mkstemp(prefix="app-", suffix=".log")
+        except OSError as e:
+            raise AppDidNotStart(f"cannot make a temp file for the server's output: {e}") from e
         self.log_path = Path(path)
         try:
             self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=fd,

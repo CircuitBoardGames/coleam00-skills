@@ -213,18 +213,21 @@ def main() -> int:
     # crashed app produces a validator that reports "not testable" and something
     # downstream counts that as fine.
     sys.path.insert(0, str(HERE))
-    from appproc import make_driver                              # noqa: E402
+    from appproc import AppDidNotStart, make_driver              # noqa: E402
     from e2e import run_e2e                                      # noqa: E402
 
-    with make_driver(CONFIG) as app:                             # prints APP_STARTED
-        wd = watchdog(int(CONFIG.get("e2e_timeout_s", 300)), "e2e", app)
-        try:
-            steps = run_e2e(app)
-        finally:
-            wd.cancel()
-        if steps is None:
-            return fail("e2e")
-        print(f"E2E_PASSED steps={steps}", flush=True)
+    try:
+        with make_driver(CONFIG) as app:                         # prints APP_STARTED
+            wd = watchdog(int(CONFIG.get("e2e_timeout_s", 300)), "e2e", app)
+            try:
+                steps = run_e2e(app)
+            finally:
+                wd.cancel()
+            if steps is None:
+                return fail("e2e")
+            print(f"E2E_PASSED steps={steps}", flush=True)
+    except AppDidNotStart as e:
+        return fail("app", str(e))
 
     # --- 4. holdout ----------------------------------------------------------
     # NOT RUN FROM HERE, and not found from here either. This file is in the builder's tree

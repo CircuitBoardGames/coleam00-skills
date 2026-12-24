@@ -65,6 +65,19 @@ assertion. The carve-out is a COPY next to the scenarios, not an import: an impo
 builder's edit of it in the one process that can read the holdout. A browser wrapper is the
 same kind of driver code. Put it in its own module next to `appproc.py` and copy both.
 
+**A server's output file has two limits, and both stay.** `appproc.py` sends the output of an
+`http` app to `app-*.log` in the temp directory and deletes it at teardown.
+
+- **A harness that is killed leaves the file behind.** A timeout one level up (`TIMEOUT_S` in
+  `mutations/run.py`, the runner's 300 s for the holdout) ends it with SIGKILL, and nothing can
+  clean up after its own SIGKILL. Outside the runner's jail the server also keeps running and
+  writing. Deleting the file right after the start does not work on Windows, and elsewhere it
+  would leave that server filling the disk through a file nobody can find. The runner's gate has
+  a temp directory of its own that goes with it; the holdout uses yours. After a timeout, look
+  there for `app-*.log`.
+- **Nothing caps its size while the run lasts.** A cap needs something that reads the output
+  during the journey, and output that was not read is what used to stop the server.
+
 **`references/validation-harness.md` describes a rung 5, "visual / screenshot judging",
 that this scaffold does not implement.** Screenshots you capture are artifacts nobody
 reads unless you write something that reads them. Treat rung 5 as a thing to build, not a

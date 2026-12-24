@@ -5,7 +5,11 @@ the journey ran, so a server that logged more than one pipe buffer (64 KB on Lin
 stopped answering. These start a real server on loopback; `boot_timeout_s` and the request count keep a
 regression to a failure within seconds instead of a hang."""
 import importlib.util
+import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -47,8 +51,10 @@ def _app(tmp_path, body=SERVER, boot_kb=0, boot_timeout_s=10):
 
 
 @pytest.fixture
-def reap():
-    """Kill whatever server a failing test left behind; a leaked one would outlive the run."""
+def reap(tmp_path, monkeypatch):
+    """Kill whatever server a failing test left behind; a leaked one would outlive the run. Its output file goes
+    in the test's own directory, which pytest cleans up, so a teardown that forgets it leaves nothing in /tmp."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     apps = []
     yield apps.append
     for app in apps:
@@ -103,5 +109,26 @@ def test_teardown_removes_the_output_file(tmp_path, reap):
     with app:
         log = app.log_path
         assert log is not None and log.exists()
+        assert log.parent == tmp_path             # the `reap` fixture's doing, not the driver's
     assert not log.exists()
     assert app.proc.poll() is not None
+
+
+def test_an_unusable_temp_directory_is_an_app_that_did_not_start(tmp_path, monkeypatch):
+    """Before the fix: the raw OSError from tempfile, which no caller of the driver expects."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "missing"))
+    app = _app(tmp_path)
+    with pytest.raises(appproc.AppDidNotStart, match="temp file for the server's output"):
+        app.__enter__()
+    assert app.proc is None
+
+
+def test_the_gate_names_the_rung_when_the_app_does_not_start(tmp_path):
+    """Before the fix: ci.py ended in a traceback, with no GATE_FAILED line for the runner to name."""
+    shutil.copytree(HARNESS, tmp_path / "harness")
+    (tmp_path / "server.py").write_text("import sys\nsys.exit('the port is already taken')\n", encoding="utf-8")
+    (tmp_path / "harness/harness.config.json").write_text(json.dumps(
+        {"driver": "http", "http": {"start": f"{sys.executable} server.py"}}), encoding="utf-8")
+    r = subprocess.run([sys.executable, "harness/ci.py"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: app\n"), r.stdout + r.stderr
+    assert "the port is already taken" in r.stdout and "Traceback" not in r.stderr
