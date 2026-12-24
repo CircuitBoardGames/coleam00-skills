@@ -132,6 +132,7 @@ def test_a_report_of_an_earlier_run_does_not_block_a_green_stop(stop, project):
 
 
 def test_a_file_that_a_later_red_run_wrote_does_not_block_either(stop, project):
+    """PASSES ON BASE: main does not notice a missing file; fec1caf017 blocked."""
     (project / "tests/tmp_out.txt").write_text("old")
     (project / "code.txt").write_text("broken")
     assert stop() == 2
@@ -167,7 +168,8 @@ def test_a_suite_that_rewrites_a_test_does_not_get_a_green_stop__control(stop, p
 
 
 def test_a_test_dated_in_the_future_is_watched_too(stop, project):
-    """A clock that is ahead, as on some mounts, does not make it a file of the suite's."""
+    """A clock that is ahead, as on some mounts, does not make it a file of the suite's.
+    PASSES ON BASE: main blocks here for the report that the suite rewrites; fec1caf017 did not block."""
     later = time.time() + 3600
     os.utime(project / "tests/test_foo.py", (later, later))
     assert stop() == 2

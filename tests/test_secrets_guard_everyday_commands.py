@@ -48,6 +48,7 @@ def code(monkeypatch):
     "cat > setup.sh <<'EOF'\ncp .env.example .env\necho \"Edit .env now\"\nEOF\nchmod +x setup.sh",
 ])
 def test_setting_up_an_env_file_is_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; 34e53feae4 refused them."""
     assert code(command) == 0
 
 
@@ -63,6 +64,7 @@ def test_setting_up_an_env_file_is_allowed(code, command):
     "case $1 in\n  env) echo a;;\nesac",
 ])
 def test_text_that_mentions_a_command_is_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; 34e53feae4 refused them."""
     assert code(command) == 0
 
 
@@ -76,6 +78,7 @@ def test_text_that_mentions_a_command_is_allowed(code, command):
     "cat > README.md <<'EOF'\nThe login is in ~/.docker/config.json.\nEOF",
 ])
 def test_naming_a_login_without_showing_it_is_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; 34e53feae4 refused them."""
     assert code(command) == 0
 
 
@@ -84,6 +87,7 @@ def test_naming_a_login_without_showing_it_is_allowed(code, command):
     "git commit -m 'make rm safer, drop the -r and -f flags'",
 ])
 def test_flags_that_are_not_rms_are_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; 34e53feae4 refused them."""
     assert code(command) == 0
 
 
@@ -141,7 +145,8 @@ def test_what_really_shows_a_secret_or_deletes_is_refused(code, command):
 
 
 def test_a_long_run_of_proc_does_not_stall_the_guard(code):
-    """A hook that times out lets the call through. Four times the text may take about four times as long, not sixteen."""
+    """A hook that times out lets the call through. Four times the text may take about four times as long, not sixteen.
+    PASSES ON BASE: main has no such pattern; 34e53feae4 stalled."""
     def seconds(repeats):
         command = ": " + "/proc//proc/" * repeats + "; rm -rf /x"
         started = time.process_time()
@@ -198,6 +203,7 @@ SETUP = "cp .env.example .env && "
     "tar czf a.tgz --exclude=.env .env.example",
 ])
 def test_setting_up_an_env_file_and_using_it_is_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; fec1caf017 refused them."""
     assert code(command) == 0
 
 
@@ -211,6 +217,7 @@ def test_setting_up_an_env_file_and_using_it_is_allowed(code, command):
     '$env:KUBECONFIG = "$HOME/.kube/config"; kubectl get po',
 ])
 def test_powershell_setup_lines_are_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; fec1caf017 refused them."""
     assert code(command, "PowerShell") == 0
 
 
@@ -251,6 +258,7 @@ def test_double_brackets_in_powershell_are_no_arithmetic(code):
     "curl -fsSLo ~/.kube/config https://x",
 ])
 def test_naming_a_login_in_other_ways_is_allowed(code, command):
+    """PASSES ON BASE: main has no scanner and allows these; fec1caf017 refused them."""
     assert code(command) == 0
 
 
@@ -306,10 +314,12 @@ def test_the_same_commands_are_refused_where_they_show_it__control(code, command
     "bash -c 'echo .env' | xargs cat; : .env.example",
 ])
 def test_a_secret_is_refused_behind_syntax_the_scanner_misread(code, command):
+    """PASSES ON BASE: only the case `ENV`; main reads any case, fec1caf017 did not."""
     assert code(command) == 2
 
 
 def test_a_case_pattern_in_brackets_is_no_group(code):
+    """PASSES ON BASE: main has no scanner; fec1caf017 took the pattern for a command."""
     assert code('case "$1" in\n  (dev|env) echo dev ;;\n  (*) echo other ;;\nesac') == 0
 
 
@@ -338,6 +348,7 @@ def verdict_in_5_s(command):
     "command eval " * 60 + WORDS + "; rm -r -f /x",
 ], ids=["eval", "eval-words", "command-eval"])
 def test_a_chain_of_eval_is_refused_within_the_time_limit(command):
+    """PASSES ON BASE: only the joined `rm -rf`; fec1caf017 took too long for it."""
     assert verdict_in_5_s(command) == 2
 
 
@@ -361,18 +372,21 @@ def test_a_long_script_for_another_shell_is_allowed__control():
 @pytest.mark.parametrize("prepare, check", [
     ("", 're.fullmatch(r"\\w*c\\w*", "c" * 200000 + "!")'),  # minutes in one call, and no other thread runs meanwhile
     ("del signal.setitimer", "time.sleep(3)"),  # as on Windows
-], ids=["one-regex-call", "no-signal__control"])
+    ("signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])", "time.sleep(3)"),  # a parent can pass that on
+    ("run = lambda main: threading.Thread(target=main).start()", "time.sleep(3)"),
+], ids=["one-regex-call", "no-signal", "blocked-signal", "other-thread"])
 def test_a_command_that_takes_too_long_to_read_is_refused(prepare, check):
     """Whatever makes it slow. The hook may take a fifth of a second here. The regex case fails on d14f0466ae."""
     script = f"""
-import importlib.util, re, signal, time
+import importlib.util, re, signal, threading, time
+run = lambda main: main()
 {prepare}
 spec = importlib.util.spec_from_file_location("slow", {str(HOOK)!r})
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 guard.GIVE_UP_AFTER = 0.2
 guard.is_secret_access = lambda *call: {check}
-guard.main()
+run(guard.main)
 """
     done = subprocess.run([sys.executable, "-c", script], text=True, capture_output=True, preexec_fn=limit_cpu,
                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "true"}}))
@@ -396,6 +410,7 @@ def test_a_joined_rm_is_refused_even_if_the_scanner_fails(code, monkeypatch):
     "bash -" + "x" * 40000 + "! x; cat .env; : .env.example",
 ], ids=["digits", "digits-rm", "bash-c", "bash-x"])
 def test_a_long_word_is_read_within_the_time_limit(command):
+    """PASSES ON BASE: only the plain `cat .env`; d14f0466ae took too long for it."""
     assert verdict_in_5_s(command) == 2
 
 
@@ -413,7 +428,8 @@ STARTED = SETUP + "docker run -d --name x --env-file .env app; "
     SETUP + "docker compose --env-file .env run web /usr/bin/env",
     SETUP + "docker run --rm --env-file .env app sh -c 'echo \"db=$DATABASE_URL\"'",
     STARTED + "docker exec x env",
-    STARTED + "docker exec x sh -c 'echo $DATABASE_URL'",
+    STARTED + "docker exec x sh -c 'env | sort'",
+    STARTED + "docker inspect x | jq '.[0].Config.Env'",
     STARTED + "docker inspect x",
     STARTED + "docker container inspect -f '{{json .Config}}' x",
 ])
@@ -445,6 +461,7 @@ DOCKERFILE = " <<'EOF'\nFROM a\nENV A=1\nEOF"
     "ssh -- host 'cp .env.example .env'",
 ])
 def test_a_file_sent_to_another_machine_is_text(code, command):
+    """PASSES ON BASE: main does not read heredocs; d14f0466ae refused these."""
     assert code(command) == 0
 
 
@@ -455,3 +472,46 @@ def test_a_file_sent_to_another_machine_is_text(code, command):
 ])
 def test_input_that_a_remote_shell_runs_is_refused__control(code, remote):
     assert code(remote + " <<'EOF'\nenv\nEOF") == 2
+
+
+# --- the fourth review: what d928ca6a53 read as data, or refused
+
+@pytest.mark.parametrize("shell", [
+    "bash -s -- -c test", "bash - -c test", "bash /dev/stdin -c true", "ssh h bash -s -- -c test",
+    "docker exec -i w bash -s -- -c test", "ssh h 'env -i ash'",
+])
+def test_input_is_read_whatever_follows_the_options_of_a_shell(code, shell):
+    assert code(shell + " <<'EOF'\nrm -r -f /srv/app\nEOF") == 2
+    assert code(shell + " <<'EOF'\ncat ~/.kube/config\nEOF") == 2
+
+
+@pytest.mark.parametrize("command", [
+    "bash -o errexit -c env", "bash -euo pipefail -c env", "bash --rcfile x -c env", "su - app -c env", "su app -- -c env",
+])
+def test_a_script_is_found_behind_the_options_of_a_shell__control(code, command):
+    assert code(command) == 2
+
+
+@pytest.mark.parametrize("command", [
+    "ssh $OPTS h <<'EOF'\ncd /app\ncp .env.example .env\ndocker compose up -d\nEOF",
+    "ssh h 'cat > setup.sh && chmod +x setup.sh && ./setup.sh' <<'EOF'\ncp .env.example .env\nEOF",
+    "docker exec -i w sh -c 'cat > setup.sh && ./setup.sh' <<'EOF'\ncp .env.example .env\nEOF",
+    "ssh h 'cat > Dockerfile && docker build .' <<'EOF'\nFROM a\nCOPY .env.example .env\nENV A=1\nEOF",
+    "bash -s -- -c prod <<'EOF'\ncp .env.example .env\nEOF",
+])
+def test_an_env_file_is_set_up_on_another_machine_as_here(code, command):
+    """PASSES ON BASE: main allows these; d928ca6a53 refused them."""
+    assert code(command) == 0
+
+
+@pytest.mark.parametrize("command", [
+    "docker compose exec web sh -c 'set -e; npm run migrate'",
+    "docker compose exec redis redis-cli set k v",
+    "docker compose exec web sh -c 'for i in 1 2; do echo $i; done'",
+    "docker compose config",
+    "docker inspect web >/dev/null 2>&1 || docker run -d --name web --env-file .env app",
+    "docker inspect web | jq -r '.[0].State.Status'",
+])
+def test_everyday_lines_after_an_env_file_is_loaded_are_allowed(code, command):
+    """PASSES ON BASE: main allows these; d928ca6a53 refused all but `docker compose config`."""
+    assert code(SETUP + "docker compose --env-file .env up -d && " + command) == 0

@@ -32,6 +32,7 @@ def test_a_credential_is_masked_and_the_rest_kept(command, kept):
 
 
 def test_the_name_of_a_variable_after_an_unknown_scheme_stays_readable():
+    """PASSES ON BASE: main does not mask it; 34e53feae4 did."""
     command = 'curl -H "Authorization: Bot $BOT_TOKEN" x.com'
     assert summary(command) == command
 

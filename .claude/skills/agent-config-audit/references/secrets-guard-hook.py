@@ -84,9 +84,10 @@ _POINTS_AT_FILE = re.compile(
 )
 # With `--env-file`, a command in a container or a subcommand that prints what was loaded.
 _PRINTS_ENV_FILE = re.compile(
-    r"(?:^|[\s;&|(]|--entrypoint=|/bin/)(?:env|export|set|declare|compgen|config|convert)(?:$|[\s;&|)])")
-# A `docker inspect --format` that prints it too: `{{json .}}`, `{{.Config.Env}}`, not `{{.State.Status}}`.
-_FORMATS_ENV = re.compile(r"Env|\.Config(?!\.)|[.$](?![A-Za-z.])")
+    r"(?:^|[\s;&|(]|--entrypoint=|/bin/)"
+    r"(?:env|export|declare|compgen|config|convert|set(?=\s*(?:$|[;&|)])))(?:$|[\s;&|)])")
+# What picks it from `docker inspect`: `{{json .}}`, `jq .`, `grep -i env`, not `{{.State.Status}}`.
+_PICKS_ENV = re.compile(r"env|\.Config(?!\.)|json\s+\.\s*\}|^[][.\d]*$", re.IGNORECASE)
 
 # ...and they do not only live in FILES. Each of these reads them straight out of
 # the process environment, which a file-only guard waves right through.
@@ -597,30 +598,40 @@ def _remote(name: str, args: list):
     return None
 
 
-def _script_at(args: list):
-    """Index of the script in the arguments of a shell: `-c X`, `-ce X`, `-c -- X`."""
-    i = next((i for i, arg in enumerate(args) if re.fullmatch(r"-[^\Wc]*c\w*", arg)), len(args)) + 1
-    while i < len(args) and args[i].startswith(("-", "+")):
-        i += 2 if re.fullmatch(r"[-+]\w*[oO]", args[i]) else 1
-    return i if i < len(args) else None
+def _script_at(name: str, args: list):
+    """Index of the script in the arguments of a shell: `-c X`, `-ce X`, `-c -- X`. Options end at
+    `--` and at the first operand, but `su me -c X` has one before them."""
+    code, i = False, 0
+    while i < len(args):
+        ends = args[i] in ("-", "--")
+        if ends or not args[i].startswith(("-", "+")):
+            if name != "su" or code:
+                return i + ends if code and i + ends < len(args) else None
+        code = code or bool(re.fullmatch(r"-[^\Wc]*c\w*", args[i]))
+        i += 2 if re.fullmatch(r"[-+]\w*[oO]|--rcfile|--init-file", args[i]) else 1
+    return None
 
 
-def _input_use(script: str) -> int:
-    """What a shell that is given this script does with its input: `cat > Dockerfile` stores it.
-    A script that starts another shell, or a command that cannot be told, runs it."""
-    def runs(command):
-        name = _name_and_args(command)[0]
-        return name.startswith("$") or not name and any(_base(w) in (*_SHELLS, "sudo", "doas") for w in command.words)
-    return max((_RUN if runs(command) else use for command, use, _ in _commands(script)), default=_RUN)
+def _stores_input(script: str) -> bool:
+    """True if a shell that is given this script only saves its input: `cd app && cat > Dockerfile`."""
+    commands = _commands(script)
+    if any(use == _RUN for _, use, _ in commands):
+        return False
+    for command, _, _ in commands:  # the first one that takes the input takes all of it
+        name, args = _name_and_args(command)
+        if name == "tee" or name == "cat" and all(arg[:1] == "-" for arg in args) or _scripts(command, _DATA, _DATA):
+            return _use(command, False) == _DATA
+        if name not in ("cd", "set") and not _only_names(name, args):
+            return False
+    return False
 
 
 @functools.lru_cache(maxsize=None)  # one command can own thousands of substitutions
 def _use(command: _Command, as_words: bool) -> int:
     """What the command does with text it gets, on its input or as words."""
     name, args = _name_and_args(command)
-    if not as_words and name != "eval":
-        for script, _, _ in _scripts(command, _DATA, _DATA):  # there is one at most
-            return _input_use(script)
+    if not as_words and name != "eval" and any(_stores_input(s[0]) for s in _scripts(command, _DATA, _DATA)):
+        return _DATA
     if name in _SHELLS or name in ("eval", "source", ".", "ssh"):
         return _RUN
     if not name or name in _MESSAGES or _only_names(name, args):
@@ -651,8 +662,8 @@ def _scripts(command: _Command, use: int, after: int) -> list:
     if name == "eval":  # `eval eval x` in one step, or each `eval` is a text of its own
         words = itertools.dropwhile(lambda arg: arg in ("eval", "--"), args)
         scripts.append((" ".join(words), after, False))
-    if name in _SHELLS and _script_at(args) is not None:
-        scripts.append((args[_script_at(args)], after, False))
+    if name in _SHELLS and _script_at(name, args) is not None:
+        scripts.append((args[_script_at(name, args)], after, False))
     start = _remote(name, args)
     if start is not None:
         words = args[start:] if name == "ssh" else map(shlex.quote, args[start:])
@@ -719,17 +730,18 @@ def _prints_variables(command: _Command) -> bool:
     return (_only_names(name, args) or name in _FILTERS) and any(map(_VARIABLE.search, texts))
 
 
-def _prints_env_file(command: _Command) -> bool:
-    """True if a command would show what `--env-file` loads, in it or in a container started before."""
+def _prints_env_file(command: _Command, filtered: list) -> bool:
+    """True if a command would show what `--env-file` loads, or is a `docker inspect` that shows it.
+    `filtered` says of each argument of a `jq` or `grep` in the line whether it picks that out."""
     name, args = _name_and_args(command)
     if name in _CONTAINERS and "inspect" in (args[:1] if args[:1] != ["container"] else args[1:2]):
-        formats = [arg for arg in args if "{{" in arg]
-        return not formats or any(map(_FORMATS_ENV.search, formats))
-    if not any(arg.startswith("--env-file") for arg in args) and not (name in _CONTAINERS and "exec" in args):
+        picks = [_PICKS_ENV.search(arg) for arg in args if "{{" in arg] + filtered
+        return not command.writes and (not picks or any(picks))
+    if not any(arg.startswith("--env-file") for arg in args):
         return False
-    scripts = [inner for arg in args if "$" in arg and re.search(r"\s", arg) for inner, _, _ in _commands(arg)]
-    return any(map(_PRINTS_ENV_FILE.search, args)) or any(
-        _name_and_args(inner)[0] in ("echo", "printf") and any(map(_VARIABLE.search, inner.words)) for inner in scripts)
+    scripts = [_name_and_args(inner) for arg in args if "$" in arg for inner, _, _ in _commands(arg)]
+    return bool(_PRINTS_ENV_FILE.search(" ".join(args))) or any(
+        inner in ("echo", "printf") and re.search(r"\$\{?[A-Z]", " ".join(words)) for inner, words in scripts)
 
 
 def _values(args: list, letters: str, long: str) -> tuple:
@@ -808,7 +820,7 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
     elif name in ("source", ".") and loads and args and _ENV_FILE.fullmatch(args[0]):
         hidden.add(0)
     elif name in _SHELLS:  # the script is read on its own
-        hidden.add(_script_at(args))
+        hidden.add(_script_at(name, args))
     elif name in _COPIES or name in _CONTAINERS and args[:1] == ["cp"]:
         named = [i + 1 for i, arg in enumerate(args) if re.fullmatch(r"-des\w*", arg, re.IGNORECASE)]
         if named or name in ("rsync", "scp") or not any(re.match(r"-[a-zA-Z]*t|--t", arg) for arg in args):
@@ -841,7 +853,11 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
 def _all_shown(commands: tuple) -> list:
     quiet = all(_keeps_names(command) for command, _, _ in commands)
     loads = not any(_prints_variables(command) for command, _, _ in commands)
-    prints = any(_prints_env_file(command) for command, _, _ in commands)
+    named = [_name_and_args(command) for command, _, _ in commands]
+    filtered = [bool(_PICKS_ENV.search(arg)) for name, args in named if name == "jq" or name in _GREPS
+                for arg in args if arg[:1] != "-"]
+    prints = (any(_prints_env_file(command, filtered) for command, _, _ in commands)
+              or _dumps_environment([(command, use, False) for command, use, _ in commands]))  # `docker exec web env`
     return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads, prints)]
 
 
@@ -962,13 +978,14 @@ def _give_up(*_signal) -> None:
 def main() -> None:
     timer = threading.Timer(GIVE_UP_AFTER, _give_up)
     timer.daemon = True
-    has_signal = hasattr(signal, "setitimer")
+    has_signal = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
     try:
         try:
             if has_signal:  # it also ends one long `re` call, which keeps every other thread waiting
                 signal.signal(signal.SIGALRM, _give_up)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])  # a parent may have blocked it
                 signal.setitimer(signal.ITIMER_REAL, GIVE_UP_AFTER)
-            else:  # Windows
+            else:  # Windows, or a caller's thread
                 timer.start()
         except RuntimeError:  # no thread to be had: check without the limit
             pass

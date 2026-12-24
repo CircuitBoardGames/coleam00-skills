@@ -102,7 +102,8 @@ def test_another_commands_option_is_not_rms__control(drive, command):
 
 
 def test_a_long_run_of_rm_does_not_stall_the_refuse_list(drive):
-    """Four times the text may take about four times the CPU time, not sixteen."""
+    """Four times the text may take about four times the CPU time, not sixteen.
+    PASSES ON BASE: main's shorter pattern is quick; that of fec1caf017 was not."""
     def seconds(repeats):
         started = time.process_time()
         assert drive.refuses("Bash", "rm " * repeats) is None
