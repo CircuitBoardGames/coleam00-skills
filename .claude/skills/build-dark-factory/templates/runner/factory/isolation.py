@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import glob
 import json
 import os
@@ -149,6 +150,47 @@ def always_writable() -> list[Path]:
             ROOT / ".worktrees", ROOT / ".factory/runs"]
 
 
+# Where tools put commands in a home. This shell's PATH may be short, as cron's is, and your next one has these.
+COMMANDS = """
+    bin .local/bin .cargo/bin go/bin .bun/bin .deno/bin .volta/bin .n/bin .yarn/bin .npm-global/bin
+    .npm-packages/bin .config/yarn/global/node_modules/.bin .local/share/pnpm Library/pnpm .nvm/versions/node/*/bin
+    .pyenv/shims .pyenv/bin .rbenv/shims .rbenv/bin .nodenv/shims .goenv/shims .jenv/shims .asdf/shims .asdf/bin
+    .local/share/mise/shims .rye/shims .pixi/bin miniconda3/bin anaconda3/bin miniforge3/bin .gem/ruby/*/bin
+    .dotnet/tools .composer/vendor/bin .config/composer/vendor/bin .sdkman/candidates/*/*/bin .krew/bin
+    .pub-cache/bin .cabal/bin .ghcup/bin .opam/*/bin .nix-profile/bin .linuxbrew/bin .foundry/bin .luarocks/bin
+    .mix/escripts .claude/local
+""".split()
+# What sets PATH for the shells to come, and what those run as they start.
+STARTUP = """
+    ~/.profile ~/.bash_profile ~/.bash_login ~/.bashrc ~/.bash_aliases ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin
+    ~/.config/fish/config.fish ~/.config/fish/conf.d/*.fish ~/.config/environment.d/*.conf
+    /etc/environment /etc/profile /etc/profile.d/*.sh /etc/bash.bashrc /etc/zsh/* /etc/crontab /etc/cron.d/*
+""".split()
+
+
+def paths_in(text: str) -> list[str]:
+    """The absolute paths a piece of shell names. Of its variables HOME and nothing else is filled in: a
+    wrapper's $PWD is wherever this node happens to start."""
+    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", text)
+    return [os.path.expanduser(p) for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", text)]
+
+
+def other_shells() -> list[tuple[str, str, bool]]:
+    """What a later shell of yours finds commands in or runs as it starts, whatever PATH is in this one. As
+    `runs_outside`. A node plants `python` there today, and the lap you start by hand tomorrow runs it before
+    any check can."""
+    top = os.path.expanduser("~")
+    out = [("a place for commands,", p, False) for n in COMMANDS
+           for p in (glob.glob(os.path.join(glob.escape(top), n)) if "*" in n else [os.path.join(top, n)])]
+    for f in (f for n in STARTUP for f in glob.glob(os.path.expanduser(n))):
+        with contextlib.suppress(OSError):
+            lines = [line for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines()
+                     if re.search(r"\bPATH\b|\bpath\s*\+?=|fish_add_path|\beval\b|(^|[\s;&])(\\?\.|source)\s", line)
+                     and not line.lstrip().startswith("#")]
+            out += [(f"what {f} names,", p, False) for p in paths_in("\n".join(lines).replace(":", "\n"))]
+    return out
+
+
 def agent_path() -> str | None:
     raw = os.environ.get("FACTORY_AGENT", "").strip() or "claude"
     return shutil.which(str(ROOT / raw) if "/" in raw else raw, path=safe_path())
@@ -183,11 +225,8 @@ def runs_outside() -> list[tuple[str, str, bool]]:
             for o in dict.fromkeys(config[::2]) if o.startswith("file:")]
     said += [item.partition("\n")[2] for item in config[1::2]
              if re.match(r"credential\..*helper\n|core\.(sshcommand|askpass)\n", item)]
-    # HOME and nothing else is filled in: a wrapper's $PWD is wherever this node happens to start.
-    text = re.sub(r"(?m)^\s*#(?!!).*|\$HOME\b|\$\{HOME\}", lambda m: "" if "#" in m[0] else "~", "\n".join(said))
-    out += [("a command that names", os.path.expanduser(p), False)
-            for p in re.findall(r"(?:~|(?<![\w.])/)[^\s'\"`;|&<>()]*", text)]
-    return out
+    out += [("a command that names", p, False) for p in paths_in("\n".join(said))]
+    return out + other_shells()
 
 
 def check_nothing_that_runs_is_writable() -> None:
@@ -629,6 +668,42 @@ def fresh_tree(tree: Path, dest: Path) -> None:
             raise Refused(f"{src} is not a file, a link or a directory")
 
 
+def copy_cache(src: int, dest: Path) -> None:
+    """Copy the open directory `src`, looking up every name in the directory that is open, and following no link.
+
+    Another lap may be running, and its node can write this cache while it is copied. By path, a file that is
+    looked at and then opened, or a directory above it, can be a link to the holdout by the time it is opened."""
+    dest.mkdir()
+    for name in os.listdir(src):
+        fd = None
+        try:
+            mode = os.lstat(name, dir_fd=src).st_mode
+            if stat.S_ISLNK(mode):
+                os.symlink(os.readlink(name, dir_fd=src), dest / name)
+            elif stat.S_ISDIR(mode):
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=src)
+                copy_cache(fd, dest / name)
+            elif stat.S_ISREG(mode):
+                # O_NONBLOCK, or a pipe put there since would be waited for.
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    with open(fd, "rb", closefd=False) as f, open(dest / name, "xb") as t:
+                        shutil.copyfileobj(f, t, 1 << 20)
+                        t.flush()
+                        shutil.copystat(fd, t.fileno())
+        except FileNotFoundError:
+            continue                         # a build of the other lap took it away
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.EINVAL):
+                raise Refused(f"{name!r} in a cache that FACTORY_SANDBOX_WRITE names became something else, such "
+                              f"as a link, while it was copied for the gate, so nothing was run: {e.strerror}")
+            raise
+        finally:
+            if fd is not None:
+                os.close(fd)
+    shutil.copystat(src, dest)               # last: a directory may be read-only
+
+
 def gate_network() -> bool:
     said = os.environ.get("FACTORY_GATE_NETWORK", "").strip().lower()
     if said in ("1", "true", "yes", "on"):
@@ -656,9 +731,12 @@ def jail(tree: Path, own: Path) -> tuple[list[str], list[Mount]]:
     for i, p in enumerate(granted("FACTORY_SANDBOX_WRITE")):
         # A copy, thrown away: in the real one the app could leave the holdout's inputs for the
         # next node, whose shell may write, and so read, the same directory.
-        shutil.copytree(p, own / "cache" / str(i), symlinks=True,
-                        ignore=lambda d, ns: [n for n in ns if stat.S_ISSOCK(
-                            os.lstat(os.path.join(d, n)).st_mode)])
+        # The way to it may be a link of yours: `granted` has refused one that a node can change.
+        top = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            copy_cache(top, own / "cache" / str(i))
+        finally:
+            os.close(top)
         mounts.append(("rw", str(own / "cache" / str(i)), str(p)))
 
     # `python` in the gate is the one that runs the runner, wherever that comes from.

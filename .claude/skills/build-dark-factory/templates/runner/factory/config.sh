@@ -246,7 +246,8 @@ FACTORY_NODE_DOMAINS="${FACTORY_NODE_DOMAINS:-}"
 # when it ends, so keep them small enough to copy.
 # Name the cache and nothing above it: ~/.cargo holds ~/.cargo/bin, and a node that can write
 # `python` there is the runner. So one that overlaps this repository, PATH, PYTHONPATH, Python, the
-# agent or a command named in this file is refused.
+# agent or a command named in this file is refused. So is one that holds a place where your OTHER shells
+# find commands: ~/.cargo is refused from cron too, where PATH is short.
 FACTORY_SANDBOX_WRITE="${FACTORY_SANDBOX_WRITE:-}"
 
 # --- the jail the full gate runs in ------------------------------------------

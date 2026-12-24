@@ -326,6 +326,11 @@ does not take it back.
   there, your own builds use later. The runner refuses one that overlaps what the runner itself runs
   or loads, but it cannot know what a program of yours loads: a wrapper round the agent, or
   `FACTORY_NOTIFY_CMD`, is read for the paths it names and no further.
+- **A lap knows the `PATH` of its own shell, and for the others it goes by what is usual.** It refuses a
+  cache that holds one of the places where tools put commands in a home (`COMMANDS` in `isolation.py`), or
+  what a line about `PATH` in your shells' startup files names, or a file those load. A directory of
+  commands that is on `PATH` only by way of a variable, or in another program's settings, is not found: do
+  not name one as a cache.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The
