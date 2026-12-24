@@ -202,7 +202,10 @@ worktree and a PR supplies the code that judges it.
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
 
-**Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines.
+**Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines. Source
+code with a NUL byte in it is refused: git calls it binary, so nobody would count its lines and the
+judge would not see them. Add the extensions of your language to `SOURCE` in `guard.py` if they are
+missing. A repository that keeps UTF-16 sources has to convert them, or change them by hand.
 
 **Editing nodes are leashed by file count, not just line count.** `FACTORY_FILE_CAP`
 catches the failure a line cap cannot see: a refactor node growing a six-file PR into
@@ -218,6 +221,17 @@ assumption or an uncalibrated threshold passes the gate and is not merged. `gate
 `merge.sh` refuses while either is there and prints which. Merge the PR by hand, or `rm` them to let
 the factory do it. Nothing deletes an assumption for you: clear that directory out when you have
 merged by hand, because a PR that names no issue is held while it holds any.
+
+**Only the commit that was validated is merged.** `gate.sh` writes it to `.factory/validated/<pr>.txt`
+when it approves, and the next validation removes that record when it starts. A PR whose branch moved
+since, or fell behind the base, or that somebody marked `passed` with no record, goes back to the
+validator. It does so twice in a row; the third time it is parked at `needs-human` and you are told.
+Any other result, that one included, starts the count again.
+
+**A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
+only if origin still has that commit. A refused push ends the validation at `needs-human`, because
+`merge.sh` merges what is on origin. A rule that forbids force pushes to `factory/*` does this to every
+PR that falls behind.
 
 **Which issue a PR is for is read off its branch.** `factory/issue-<n>` is the branch the runner cut,
 and only that lets the factory change the issue's state. `Closes #<n>` in the body of a PR somebody

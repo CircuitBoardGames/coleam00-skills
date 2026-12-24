@@ -42,7 +42,7 @@ PROTECTED = [
     # What keeps a PR waiting for a human (factory/holds.sh). Ignored by git, and if one is tracked
     # all the same, a PR that deletes it would free another.
     ".factory/holds/*", ".factory/assumptions/*",
-    # Which commit was validated (factory/run-workflow.sh). merge.sh merges no other.
+    # Which commit was validated (factory/gate.sh). merge.sh merges no other.
     ".factory/validated/*",
     # `*.py binary` in one of these, in any directory, makes the next PR's code count as no lines
     # and shows the judge "Binary files differ".
@@ -79,6 +79,20 @@ PROTECTED += [
 # Leave empty if this does not apply to your project.
 BINARY_ASSETS: list[str] = [
     # "*.png", "*.jpg", "*.gif", "*.wav", "*.mp3", "*.ttf",
+]
+
+# What a judge has to be able to read. One NUL byte near its start makes git call such a file binary,
+# whatever .gitattributes says: no line of it is counted, the judge is shown "Binary files differ", and
+# most languages run it all the same. ADD WHAT YOURS IS WRITTEN IN. Matched without regard to case.
+SOURCE = [
+    "*.py", "*.pyi", "*.pyw", "*.ipynb", "*.js", "*.mjs", "*.cjs", "*.jsx", "*.ts", "*.mts", "*.cts", "*.tsx",
+    "*.vue", "*.svelte", "*.astro", "*.html", "*.htm", "*.svg", "*.css", "*.scss", "*.sass", "*.less",
+    "*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hh", "*.hpp", "*.m", "*.mm", "*.cs", "*.fs", "*.vb", "*.java",
+    "*.kt", "*.kts", "*.scala", "*.groovy", "*.gradle", "*.go", "*.rs", "*.zig", "*.swift", "*.dart",
+    "*.rb", "*.php", "*.pl", "*.pm", "*.lua", "*.r", "*.jl", "*.ex", "*.exs", "*.erl", "*.clj", "*.hs", "*.ml",
+    "*.sh", "*.bash", "*.zsh", "*.fish", "*.ps1", "*.psm1", "*.bat", "*.cmd", "*.sql", "*.graphql", "*.proto",
+    "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg", "*.conf", "*.xml", "*.tf", "*.cmake", "*.mk",
+    "makefile", "dockerfile", "*.md", "*.txt",
 ]
 
 # Crude, and it works. Unsupervised agents ship 3,000-line PRs nobody can review, and
@@ -175,7 +189,7 @@ def main() -> int:
     changed = list(entries)
 
     # The caps are about size, so here a rename is one file, with the lines that changed in it.
-    lines, binary, scoped = 0, 0, []
+    lines, binary, scoped, unreadable = 0, 0, [], []
     rows = iter(stat)
     for row in rows:
         added, deleted, path = row.split("\t", 2)
@@ -189,8 +203,19 @@ def main() -> int:
             lines += int(added) + int(deleted)
             continue
         blob, size = entries[path][3], "0"
-        if old != path and entries[old][2] == blob:
-            continue                              # moved, not changed
+        is_source = matches(path.lower(), SOURCE)
+        if old != path and entries[old][2] == blob and (matches(old.lower(), SOURCE) or not is_source):
+            continue                              # moved, not changed, and not into source code
+        if is_source and blob.strip("0"):
+            # The old content too: git shows nothing of a change that takes the NUL out. Without one
+            # it is the base branch's .gitattributes that says binary, and a human wrote that.
+            for side in {entries[old][2], blob}:
+                rc, text = git("cat-file", "blob", side) if side.strip("0") else (0, "")
+                if rc != 0:
+                    print(f"GUARD_ERROR: cannot read {shown(path)}. Failing closed.")
+                    return 2
+                if "\0" in text and path not in unreadable:
+                    unreadable.append(path)
         if blob.strip("0"):                       # all zeros: deleted
             rc, size = git("cat-file", "-s", blob)
             if rc != 0:
@@ -238,6 +263,9 @@ def main() -> int:
             violations.append((f, "protected file (FACTORY_RULES.md 5)"))
         elif matches(f, BINARY_ASSETS):
             violations.append((f, "banned file category (see BINARY_ASSETS)"))
+        elif f in unreadable:
+            violations.append((f, "source code with a NUL byte in it. Git calls that binary, so its lines "
+                                  "are not counted and the judge is not shown them (see SOURCE)"))
 
     for f in changed:
         print(f"  {'BLOCK' if any(v[0] == f for v in violations) else 'ok   '}  {shown(f)}")

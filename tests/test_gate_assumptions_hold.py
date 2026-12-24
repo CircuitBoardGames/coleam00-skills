@@ -72,7 +72,8 @@ def _gate(tmp_path, pr, issue, assumption_key, state=STATE, chmod_assumption=Non
     shim.mkdir()
     (shim / "python").symlink_to(sys.executable)
     env = {**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
-    r = subprocess.run(["bash", "factory/gate.sh", pr, str(tmp_path / "gate.log"), str(tmp_path / "verdict.json")],
+    r = subprocess.run(["bash", "factory/gate.sh", pr, str(tmp_path / "gate.log"), str(tmp_path / "verdict.json"),
+                        "0" * 40],
                        cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     return r, (repo / ".merged").exists()
 

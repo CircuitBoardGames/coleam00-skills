@@ -55,7 +55,8 @@ factory-*.log
 # a merged branch could delete one.
 .factory/holds/
 .factory/assumptions/
-# The commit each PR was validated at. merge.sh merges no other.
+# The commit each PR was approved at, which is the only one merge.sh merges, and how often in a row the
+# PR went back to the validator.
 .factory/validated/
 
 # Every lap creates one of these. `run-workflow.sh` adds `.worktrees/i<n>` for the

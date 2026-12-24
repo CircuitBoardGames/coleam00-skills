@@ -60,17 +60,24 @@ def artifacts(root: str) -> list[str]:
 
 
 def is_on_base(root: str, path: str, base: str) -> bool:
-    """True for a file that a NAME pattern found and the base branch has, byte for byte: a planning command in
+    """True for a file that a NAME pattern found and the base branch has, unchanged: a planning command in
     `.claude/commands/create-plan.md` says nothing about this branch. The directories that only a factory
-    writes stay forbidden either way, and so does anything that cannot be compared."""
+    writes stay forbidden either way, and so does anything that cannot be compared.
+
+    Two questions, and git answers both: is what the branch committed the base's blob, and is the file on
+    disk what was committed. A hash of the file on disk is neither: with `core.autocrlf` a checkout has
+    other line endings than the blob, and of a link it is the target that gets hashed."""
     if any("/" in pat and fnmatch.fnmatchcase(path.lower(), pat) for pat in FORBIDDEN):
         return False
+    path = path.rstrip("/")
     try:
-        on_base = safegit.run("rev-parse", "--verify", "--quiet", f"{base}:{path}", cwd=ROOT)
-        here = safegit.run("hash-object", "--no-filters", "--", os.path.join(root, path), cwd=ROOT)
+        on_base = safegit.run("rev-parse", "--verify", "--quiet", f"{base}:{path}", cwd=root)
+        committed = safegit.run("rev-parse", "--verify", "--quiet", f"HEAD:{path}", cwd=root)
+        changed = safegit.run("status", "--porcelain", "--", f"./{path}", cwd=root)
     except safegit.Refused:
         return False
-    return on_base.returncode == here.returncode == 0 and on_base.stdout.strip() == here.stdout.strip() != ""
+    return (on_base.returncode == committed.returncode == changed.returncode == 0
+            and on_base.stdout.strip() == committed.stdout.strip() != "" and changed.stdout == "")
 
 
 def main() -> int:

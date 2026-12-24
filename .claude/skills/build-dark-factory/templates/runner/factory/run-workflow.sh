@@ -624,6 +624,11 @@ case "$WORKFLOW" in
     ;;
 
   validate-pr)
+    # What an earlier validation approved says nothing about this one, which may end without a word.
+    # So its record goes first, and only gate.sh writes the next (factory/holds.sh).
+    VALIDATED_FILE="$(. "$ROOT/factory/holds.sh" && validated_file "$TARGET")"
+    rm -f "$VALIDATED_FILE" || escalate "could not remove $VALIDATED_FILE, which says that an earlier commit was validated"
+
     BRANCH="$(read_fm branch "$TARGET")"
     [ -n "$BRANCH" ] || escalate "no branch on $TARGET"
     ISSUE_REF="$(read_fm issue "$TARGET")"
@@ -637,7 +642,8 @@ case "$WORKFLOW" in
         || escalate "this PR comes from a fork, and the factory validates and merges only branches of this repository. A human has to review it"
       [ -n "$ISSUE_REF" ] || escalate "the PR does not say which issue it closes; the judge has nothing to judge against"
       materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"
-      git fetch --quiet origin "$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null || true
+      # `+`: without it git keeps the old commit when somebody has rewritten the branch.
+      git fetch --quiet origin "+$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null || true
       CHECKOUT="origin/$BRANCH"
       git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || CHECKOUT="$BRANCH"
     else
@@ -669,10 +675,26 @@ case "$WORKFLOW" in
       # here $ROOT/factory would for that moment be the branch's, not judged yet, and the next
       # line of this script would run it.
       prepare_worktree_path "$WT"
-      git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
+      WAS="$(git rev-parse --verify "$CHECKOUT^{commit}" 2>/dev/null)" || escalate "could not resolve the commit of $BRANCH"
+      if [ "$GH" -eq 1 ]; then
+        # From the commit on origin. The local branch of the same name is where this checkout last left
+        # it, and rebasing that one deleted from origin whatever a person had pushed since.
+        OLD="$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
+        [ -z "$OLD" ] || git merge-base --is-ancestor "$OLD" "$WAS" \
+          || log "LOCAL_BRANCH_MOVED $BRANCH was at $OLD here, which origin does not have; git branch <name> $OLD brings it back"
+        git worktree add -B "$BRANCH" "$WT" "$WAS" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
+      else
+        git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
+      fi
       if git -C "$WT" rebase "$BASE" >/dev/null 2>&1; then
         log "REBASED $BRANCH onto $BASE; everything below judges the rebased tree"
-        [ "$GH" -eq 1 ] && { git push -q --force-with-lease origin "$BRANCH" || log "REBASE_PUSH_FAILED (validating locally)"; }
+        # The lease names the commit the rebase started from. Without it git compares with what it
+        # fetched last, which a fetch in another process moves on. And a refused push ends here:
+        # merge.sh merges what is on origin, so no verdict on the rebased commits could ever merge.
+        if [ "$GH" -eq 1 ] && ! git push -q --force-with-lease="$BRANCH:$WAS" origin "$BRANCH"; then
+          prepare_worktree_path "$WT"
+          escalate "$BRANCH was rebased onto $BASE and origin refused the push, so nothing was validated. Either somebody pushed to the branch just now: set the PR back to 'open'. Or a rule on origin forbids a force push to it: allow that, or rebase the branch by hand."
+        fi
         CHECKOUT="$BRANCH"
       else
         git -C "$WT" rebase --abort >/dev/null 2>&1 || true
@@ -683,9 +705,6 @@ case "$WORKFLOW" in
 
     # From here on the commit and not the branch, which can move while this runs.
     CHECKOUT="$(git rev-parse --verify "$CHECKOUT^{commit}")" || escalate "could not resolve the commit of $BRANCH"
-    VALIDATED_FILE="$(. "$ROOT/factory/holds.sh" && validated_file "$TARGET")"
-    { mkdir -p .factory/validated && echo "$CHECKOUT" > "$VALIDATED_FILE"; } \
-      || escalate "could not record the commit under validation in $VALIDATED_FILE; merge.sh would refuse it"
 
     prepare_worktree_path "$WT"
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
@@ -751,7 +770,7 @@ case "$WORKFLOW" in
 
     git worktree remove "$WT" --force >/dev/null 2>&1 || true
 
-    bash factory/gate.sh "$TARGET" "$RUNDIR/gate.log" "$RUNDIR/verdict.json"
+    bash factory/gate.sh "$TARGET" "$RUNDIR/gate.log" "$RUNDIR/verdict.json" "$CHECKOUT"
     ;;
 
   fix-pr)

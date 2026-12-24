@@ -90,13 +90,15 @@ fi
 
 echo "MERGE_START branch=$BRANCH base=$BASE issue=${ISSUE:-$CLAIMED}"
 
-# Exit 4 is "back in the queue": the callers must not park a PR that the next tick validates again.
+# Exit 75 is "back in the queue": the callers must not park a PR that the next tick validates again.
+# 75 and not a small number, because `set -e` passes on whatever a command in here exits with, and
+# `gh` says "not signed in" with 4. state.py counts the requeues and refuses one too many.
 requeue() {
-  if python factory/state.py set "$PR_FILE" state=open >/dev/null 2>&1; then
+  if OUT="$(python factory/state.py requeue "$PR_FILE" 2>&1)"; then
     echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it if needed and judge that tree"
-    exit 4
+    exit 75
   fi
-  echo "MERGE_REFUSED: could not requeue $PR_FILE - it needs a human"
+  echo "MERGE_REFUSED: not requeued, $PR_FILE needs a human: $OUT"
   exit 1
 }
 
@@ -123,8 +125,9 @@ git merge-base --is-ancestor "$BASE" "$HEAD_REF" \
        echo "MERGE_REFUSED: $BRANCH is behind $BASE - squashing it now would silently drop whatever landed while it was in flight"
        requeue; }
 
-# And it must be the commit that was validated, not one pushed since. No record means a verdict from
-# before this check, or a PR somebody marked `passed` by hand; both go back to the validator.
+# And it must be the commit that was validated, not one pushed since. gate.sh writes the record when it
+# approves, and a validation that starts removes the old one. So no record means that nothing approved
+# this PR since, whoever marked it `passed`, and it goes back to the validator.
 HEAD_SHA="$(git rev-parse "$HEAD_REF^{commit}")"
 VALIDATED="$(cat "$(validated_file "$PR_FILE")" 2>/dev/null || true)"
 [ "$VALIDATED" = "$HEAD_SHA" ] \
@@ -136,7 +139,8 @@ if [ "$GH" -eq 1 ]; then
   # GitHub's own view of the PR, re-read here rather than taken from the labels. A label
   # says what the factory believes; `state` and `mergeable` say what GitHub will actually
   # do, and a PR closed or made conflicting since validation must not be squashed anyway.
-  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)"
+  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)" \
+    || { echo "MERGE_REFUSED: cannot read PR #$PR_NUM from GitHub"; exit 1; }
   PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
   PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['mergeable'])" "$PR_JSON")"
   PR_DRAFT="$(python -c "import json,sys;print(json.loads(sys.argv[1])['isDraft'])" "$PR_JSON")"

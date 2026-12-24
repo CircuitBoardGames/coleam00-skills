@@ -2,7 +2,7 @@
 # The structural gate. One of the two places in the factory where a decision is made by
 # code a model cannot talk its way past.
 #
-#   bash factory/gate.sh <pr-file> <gate-log> <verdict.json>
+#   bash factory/gate.sh <pr-file> <gate-log> <verdict.json> <commit>
 #
 # It reads the RAW output of the validation run and the verdict the judge wrote, and it
 # merges only when both agree. When they disagree, the raw output wins and the PR
@@ -18,6 +18,9 @@ set -euo pipefail
 PR_FILE="${1:?a PR target: gh:pr:<n> or .factory/prs/<id>.md}"
 LOG="${2:?path to the gate log}"
 VERDICT="${3:?path to verdict.json}"
+# The commit all of that is about. An argument and not a file in the run directory: the judge writes
+# its verdict there, and could write this as well.
+COMMIT="${4:-}"
 
 # shellcheck source=factory/git.sh
 . "$(dirname "${BASH_SOURCE[0]}")/git.sh"        # ROOT, and `git` through factory/safegit.py
@@ -68,6 +71,15 @@ fail() {
     echo "fix the underlying cause."
   } | note || true
   exit 1
+}
+
+# The only place that says a commit was validated. merge.sh merges the one in this record.
+record_pass() {
+  [ -n "$COMMIT" ] || fail "the gate passed and was not told which commit it judged, so nothing can be merged on it. Is factory/run-workflow.sh an old copy?"
+  { mkdir -p .factory/validated && echo "$COMMIT" > "$(validated_file "$PR_FILE")"; } \
+    || fail "the gate passed but the validated commit could not be written to $(validated_file "$PR_FILE")"
+  python factory/state.py set "$PR_FILE" state=passed \
+    || fail "the gate passed but the verdict could not be recorded on $PR_FILE; refusing to merge something whose state was never written"
 }
 
 # --- 0. precondition ---------------------------------------------------------
@@ -256,8 +268,7 @@ case "$DECISION" in
       # BEFORE `passed`, which is the state the dispatcher merges.
       { mkdir -p .factory/holds && echo "${HELD_WHY:-unknown}" > "$HOLD"; } \
         || fail "the merge is held ($HELD_WHY) and that could not be written to $HOLD; without the file the next tick would merge it"
-      python factory/state.py set "$PR_FILE" state=passed \
-        || fail "the gate passed but the verdict could not be recorded on $PR_FILE"
+      record_pass
       {
         echo "## Factory Gate: PASS, merge HELD"
         echo ""
@@ -307,19 +318,19 @@ case "$DECISION" in
     # reachable for an ordinary reason: on the GitHub backend this write is a label
     # edit, and `factory:approved` did not exist on a fresh repo. So the FIRST green
     # gate a new factory ever produced died here, silently, having decided to merge.
-    python factory/state.py set "$PR_FILE" state=passed \
-      || fail "the gate passed but the verdict could not be recorded on $PR_FILE; refusing to merge something whose state was never written"
+    record_pass
     MUT_NOTE=""
     [ "$MT" -gt 0 ] && MUT_NOTE=", mutations $MC/$MT"
     echo "GATE_PASS pr=$PR_FILE  markers green, e2e steps=$STEPS$MUT_NOTE"
-    # The dial, as orchestrator.sh asks it before its own merge. `! -ge` and not `-lt`: a value
-    # that is not a number must not merge. No hold file: raising the dial to 3 releases the PR.
-    if ! [ "${FACTORY_AUTONOMY:-0}" -ge 3 ]; then
-      echo "GATE_NOTE: FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0} and merging needs 3; the PR is \`passed\` and waits for a human."
+    # The dial, by the levels orchestrator.sh accepts: `10` and `03` are no level there, so they do not
+    # merge here either. No hold file: raising the dial to 3 releases the PR.
+    case "${FACTORY_AUTONOMY:-0}" in [3-5]) MERGES=1 ;; *) MERGES=0 ;; esac
+    if [ "$MERGES" -eq 0 ]; then
+      echo "GATE_NOTE: FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0} and merging needs 3, 4 or 5; the PR is \`passed\` and waits for a human."
       { echo "## Factory Gate: PASS, waiting for you"
         echo ""
         echo "Every marker is green and the judge approved. FACTORY_AUTONOMY is ${FACTORY_AUTONOMY:-0}, and the factory merges"
-        echo "from 3, so the merge is yours: here, or with \`bash factory/merge.sh $PR_FILE\`."
+        echo "at 3, 4 and 5, so the merge is yours: here, or with \`bash factory/merge.sh $PR_FILE\`."
       } | note || true
       factory_notify "$PR_FILE" "passed every gate; at FACTORY_AUTONOMY=${FACTORY_AUTONOMY:-0} the merge is yours"
       exit 0
@@ -328,7 +339,7 @@ case "$DECISION" in
     bash factory/merge.sh "$PR_FILE" || RC=$?
     case "$RC" in
       0) ;;
-      4) echo "GATE_NOTE: not merged and not failed: the PR is back in the queue and will be validated again." ;;
+      75) echo "GATE_NOTE: not merged and not failed: the PR is back in the queue and will be validated again." ;;
       *) fail "merge failed - leaving the PR for a human" ;;
     esac
     ;;

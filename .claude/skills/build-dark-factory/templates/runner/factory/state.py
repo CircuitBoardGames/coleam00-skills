@@ -19,6 +19,7 @@ drift, and the entire value of the table is that a node cannot invent a transiti
     python factory/state.py set gh:issue:3 state=accepted priority=high
     python factory/state.py body gh:issue:3         # the issue, as a file a node can read
     python factory/state.py bump-attempt gh:pr:4    # the fix cap, FACTORY_RULES.md 8
+    python factory/state.py requeue gh:pr:4         # back to the validator, a limited number of times
     python factory/state.py next                    # what the dispatcher should run
 
 `set` refuses illegal transitions. That refusal is the reason this is a script rather
@@ -117,6 +118,55 @@ TRANSITIONS = {
 }
 
 PRIORITIES = ["critical", "high", "medium", "low"]
+
+# How often in a row merge.sh may send one PR back to the validator. Each time costs a whole
+# validation, and an open PR comes before every issue, so without a limit a PR that can never merge
+# pays for the judge for ever and stops all other work.
+REQUEUE_LIMIT = 2
+
+
+def _requeues(target: str) -> str:
+    """The count, in the directory of the record in factory/holds.sh and named the same way."""
+    name = os.path.basename(target)
+    name = name[:-3] if name.endswith(".md") else name
+    return os.path.join(ROOT, ".factory", "validated", name.replace(":", "-") + ".requeues")
+
+
+def _forget_requeues(target: str) -> None:
+    try:
+        os.unlink(_requeues(target))
+    except OSError:
+        pass            # none there; and one that stays only stops the PR sooner
+
+
+def _written(target: str, pairs: list[str]) -> None:
+    """After every state write. What is counted is requeues IN A ROW, and any state but these three
+    ends the row: a fix, a rejection, a merge, or a human who has been asked. Here and not in the
+    scripts, because every way out goes through `set` and there are more than six of them."""
+    state = dict(_split_pair(p) for p in pairs).get("state")
+    if state and state not in ("open", "validating", "passed"):
+        _forget_requeues(target)
+
+
+def requeue(target: str, setter) -> int:
+    """`passed` -> `open`, counted. Refuses past the limit, and merge.sh's callers then park the PR and
+    tell a human. That refusal starts the count again: whoever sends the PR back has looked at it."""
+    path = _requeues(target)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            n = int(fh.read())
+    except (FileNotFoundError, ValueError):
+        n = 0
+    if n >= REQUEUE_LIMIT:
+        _forget_requeues(target)
+        print(f"REQUEUE_LIMIT: {target} went back to the validator {n} times in a row and still cannot be "
+              f"merged. Its branch or the base branch keeps moving while it is validated, or the "
+              f"validated commit is not the one on the branch")
+        return 1
+    os.makedirs(os.path.dirname(path), exist_ok=True)      # not written is not counted: an error ends it
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{n + 1}\n")
+    return setter([target, "state=open"])
 
 
 def backend() -> str:
@@ -237,6 +287,7 @@ def cmd_set(argv: list[str]) -> int:
             return 1
         meta[k] = v
     write(path, meta)
+    _written(argv[0], argv[1:])
     print(f"OK {os.path.relpath(path, ROOT)} " +
           " ".join(f"{p}" for p in argv[1:]))
     return 0
@@ -380,6 +431,7 @@ def gh_set(argv: list[str]) -> int:
         else:
             print(f"NOT_STORED: unknown key '{k}'", file=sys.stderr)
             return 1
+    _written(target, argv[1:])
     print(f"OK {target} " + " ".join(argv[1:]))
     return 0
 
@@ -388,7 +440,7 @@ def gh_main(cmd: str, argv: list[str]) -> int:
     import gh_backend as B
     try:
         if cmd == "next":
-            return B.cmd_next()
+            return B.cmd_next(argv)
         if cmd == "list":
             return B.cmd_list(argv)
         if cmd == "get":
@@ -397,6 +449,8 @@ def gh_main(cmd: str, argv: list[str]) -> int:
             return B.cmd_body(argv)
         if cmd == "set":
             return gh_set(argv)
+        if cmd == "requeue":
+            return requeue(argv[0], gh_set)
         if cmd == "comment":
             B.comment(argv[0], sys.stdin.read())
             return 0
@@ -484,6 +538,8 @@ def main() -> int:
         return 0
     if cmd == "bump-attempt":
         return files_bump_attempt(argv)
+    if cmd == "requeue":
+        return requeue(argv[0], cmd_set)
     if cmd == "stop-requested":
         print("STOP=0 (files backend has no remote stop label)")
         return 0

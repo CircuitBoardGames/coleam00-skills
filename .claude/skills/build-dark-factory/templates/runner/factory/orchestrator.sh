@@ -122,11 +122,13 @@ log "$STOP_OUT"
 # is reported unconditionally, before the dial and before the capacity check, and it never
 # consumes the tick's one dispatch.
 
-# `reap_stalled <target> <state> <workflow-that-owns-it>`. The message names the ACTUAL
+# `reap_stalled <target>`. The kind of target says which workflow owns it, and so whose lock to look
+# for: a running lap on an issue holds no `validate-pr` lock. The message names the ACTUAL
 # condition: "left in validating" and "left in in-progress" have different causes and
 # different remedies, and one message covering both sends a human to the wrong file.
 reap_stalled() {
-  local target="$1" st="$2" wf="$3"
+  local target="$1" st=validating wf=validate-pr
+  case "$target" in issues/*|gh:issue:*) st=in-progress; wf=implement-issue ;; esac
   local key; key="$(echo "${wf}-${target}" | tr '/.:' '---')"
   if [ -e "$LOCKDIR/$key.lock" ]; then
     log "IN_FLIGHT $target is '$st' and a $wf run still holds its lock"
@@ -139,6 +141,7 @@ reap_stalled() {
     why="left in 'in-progress' with no PR record and no run holding it; an implement lap died before it opened one"
   fi
   log "STALLED $target $why"
+  [ "$DRY_RUN" -eq 0 ] || return 0
   python factory/state.py set "$target" state=needs-human || true
   echo "- $(date -u +%FT%TZ)  $target  (orchestrator)  $why" >> .factory/needs-human.md
   log "$(factory_notify "$target" "$why")"
@@ -148,7 +151,7 @@ reap_stalled() {
 if [ "$DRY_RUN" -eq 0 ]; then
   while IFS=$'\t' read -r STALL_TARGET _rest; do
     [ -z "${STALL_TARGET:-}" ] && continue
-    reap_stalled "$STALL_TARGET" validating validate-pr || true
+    reap_stalled "$STALL_TARGET" || true
   done <<EOF
 $(python factory/state.py list prs --state validating 2>/dev/null || true)
 EOF
@@ -160,7 +163,7 @@ EOF
   while IFS=$'\t' read -r STALL_TARGET _rest; do
     [ -z "${STALL_TARGET:-}" ] && continue
     case "$STALL_TARGET" in
-      *issues*|gh:issue:*) reap_stalled "$STALL_TARGET" in-progress implement-issue || true ;;
+      issues/*|gh:issue:*) reap_stalled "$STALL_TARGET" || true ;;
     esac
   done <<EOF
 $(python factory/state.py next 2>/dev/null | grep '^stalled' | cut -f2 || true)
@@ -364,6 +367,14 @@ while [ "$SLOTS" -gt 0 ]; do
   ACTION="$(echo "$NEXT" | cut -f1)"
   TARGET="$(echo "$NEXT" | cut -f2)"
 
+  # This loop's own way out. An excluded target that comes back will come back every time: the
+  # exclusion did not reach the backend, or the name has a comma in it.
+  case "${EXCLUDE:+,$EXCLUDE,}" in
+    *",$TARGET,"*)
+      log "SKIP $ACTION $TARGET - state.py named it again although it is excluded; this tick ends here"
+      break ;;
+  esac
+
   # Only a dispatch can usefully repeat. Everything else - a merge, an escalation, idle,
   # a stall - is a decision about the whole queue and is made once.
   case "$ACTION" in
@@ -443,7 +454,7 @@ while [ "$SLOTS" -gt 0 ]; do
     if [ "$DRY_RUN" -eq 0 ]; then
       RC=0
       bash factory/merge.sh "$TARGET" || RC=$?
-      if [ "$RC" -eq 4 ]; then
+      if [ "$RC" -eq 75 ]; then
         log "REQUEUED $TARGET - merge.sh sent it back to the validator and printed why above"
       elif [ "$RC" -eq 0 ]; then
         bash factory/deploy.sh || log "DEPLOY_FAILED after merging $TARGET - the merge stands; see the log above"
@@ -469,27 +480,14 @@ while [ "$SLOTS" -gt 0 ]; do
     EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET" ;;
 
   stalled)
-    # A PR sitting in `validating`. While a validation is genuinely running that is
-    # correct and this branch must stay quiet -- the run holds a lock, and with
-    # MAX_PARALLEL=1 the capacity check above has usually already exited.
+    # A PR sitting in `validating`, or an issue in `in-progress` that no PR refers to. While a run
+    # is genuinely working on it that is correct and this branch must stay quiet -- the run holds a
+    # lock, and with MAX_PARALLEL=1 the capacity check above has usually already exited.
     #
-    # With no lock, the run that owned it is gone: killed, rebooted, crashed between the
-    # tripwire and the verdict. Nothing else in the priority order looks at `validating`,
-    # so before this existed such a PR was reported as `idle` and never mentioned again.
-    # The lock is the only thing that separates the two, and it lives here, which is why
-    # state.py reports this rather than acting on it.
-    STALL_KEY="$(echo "validate-pr-${TARGET}" | tr '/.:' '---')"
-    if [ -e "$LOCKDIR/$STALL_KEY.lock" ]; then
-      log "IN_FLIGHT $TARGET is validating and a run still holds its lock - nothing to do"
-      break
-    fi
-    log "STALLED $TARGET is 'validating' but no run holds its lock; the validation that claimed it never finished"
-    [ "$DRY_RUN" -eq 0 ] && {
-      python factory/state.py set "$TARGET" state=needs-human || true
-      echo "- $(date -u +%FT%TZ)  $TARGET  (orchestrator)  left in 'validating' with no run holding it; a validation died mid-flight" \
-        >> .factory/needs-human.md
-      log "$(factory_notify "$TARGET" "validation died mid-flight; PR left in 'validating'")"
-    } ;;
+    # With no lock, the run that owned it is gone: killed, rebooted, crashed. The lock is the only
+    # thing that separates the two, and it lives here, which is why state.py reports this rather
+    # than acting on it. The sweep in 1b asks the same question, so it is the same function.
+    reap_stalled "$TARGET" || true ;;
 
   idle)
     # Nothing to build. Still make sure what merged is playable: a deploy that only runs

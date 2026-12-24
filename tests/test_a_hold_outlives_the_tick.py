@@ -42,10 +42,10 @@ def held(repo):  # noqa: F811
 
     def gate(log, exit_line="RUNNER_GATE_EXIT=0\n"):
         record("validating")
-        validated()
         write(".factory/runs/t/gate.log", log + exit_line)
         write(".factory/runs/t/verdict.json", '{"verdict": "approve", "summary": "ok"}')
-        return repo.sh("bash", "factory/gate.sh", PR, ".factory/runs/t/gate.log", ".factory/runs/t/verdict.json")
+        return repo.sh("bash", "factory/gate.sh", PR, ".factory/runs/t/gate.log", ".factory/runs/t/verdict.json",
+                       _git(repo.root, "rev-parse", "factory/0003-widget").strip())
 
     repo.write, repo.record, repo.gate, repo.validated = write, record, gate, validated
     repo.tick = lambda: repo.sh("bash", "factory/orchestrator.sh")[1]

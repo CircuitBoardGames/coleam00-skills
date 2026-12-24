@@ -11,8 +11,9 @@ hold_file() {           # hold_file <pr-target>
   printf '.factory/holds/%s.txt' "$(basename "${1%.md}" | tr ':' '-')"
 }
 
-# The commit that was validated. run-workflow.sh writes it before anything looks at the branch, and
-# merge.sh merges no other: a push after the verdict is code that nothing here has judged.
+# The commit that was validated. gate.sh writes it when it approves and at no other time, run-workflow.sh
+# removes it when the next validation starts, and merge.sh merges no other: a push after the verdict is
+# code that nothing here has judged. state.py keeps its count of requeues beside it.
 validated_file() {      # validated_file <pr-target>
   printf '.factory/validated/%s.txt' "$(basename "${1%.md}" | tr ':' '-')"
 }

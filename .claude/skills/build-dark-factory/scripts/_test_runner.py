@@ -728,8 +728,7 @@ def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-
         f.sh(f"git checkout -q -b factory/{ident} && "
              f"printf 'def gad():\\n    return 1\\n' > widget.py && "
              f"git add widget.py && git commit -q -m 'factory: work' && "
-             f"git checkout -q main && mkdir -p .factory/validated && "
-             f"git rev-parse factory/{ident} > .factory/validated/{ident}.txt")
+             f"git checkout -q main")
     f.issue(ident, state="in-progress")
     f.pr(ident, state=pr_state)
     rd = ".factory/runs/t"
@@ -737,7 +736,8 @@ def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-
     f.verdict(rd, verdict)
     f.clear_signals()
     rc, out = f.sh(f"bash factory/gate.sh .factory/prs/{ident}.md "
-                   f"{rd}/gate.log {rd}/verdict.json")
+                   f"{rd}/gate.log {rd}/verdict.json "
+                   f"$(git rev-parse --verify --quiet factory/{ident})")
     return rc, out
 
 
@@ -1470,7 +1470,7 @@ MUTATIONS = [
         "test_harness_runs_a_quoted_interpreter_path", "harness"),
     Mutation(
         "gate-passes-on-absence", "factory/gate.sh",
-        'grep -q "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"',
+        'grep -aq "^[[:space:]]*$MARKER" "$LOG" || MISSING="$MISSING $MARKER"',
         'true  # marker check removed by mutation',
         "empty is not pass: a gate that checks for the absence of an error marker rather "
         "than the presence of a success marker green-lights a run that printed nothing",

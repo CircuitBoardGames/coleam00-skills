@@ -64,10 +64,10 @@ def test_a_commit_pushed_while_the_judge_ran_is_not_merged_by_the_gate(held):  #
     before = _git(held.root, "rev-parse", "factory/0003-widget").strip()
     _push_more(held)
     held.record("validating")
-    held.validated(before)
     held.write(".factory/runs/t/gate.log", GREEN + "RUNNER_GATE_EXIT=0\n")
     held.write(".factory/runs/t/verdict.json", '{"verdict": "approve", "summary": "ok"}')
-    rc, out = held.sh("bash", "factory/gate.sh", PR, ".factory/runs/t/gate.log", ".factory/runs/t/verdict.json")
+    rc, out = held.sh("bash", "factory/gate.sh", PR, ".factory/runs/t/gate.log", ".factory/runs/t/verdict.json",
+                      before)
     assert rc == 0 and "back in the queue" in out and not held.merged() and _state(held) == "state: open", out
 
 
