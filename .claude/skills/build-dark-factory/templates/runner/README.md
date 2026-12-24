@@ -225,11 +225,13 @@ merged by hand, because a PR that names no issue is held while it holds any.
 **Only the commit that was validated is merged.** `gate.sh` writes it to `.factory/validated/<pr>.txt`
 when it approves, and the next validation removes that record when it starts. A PR whose branch moved
 since, or fell behind the base, or that somebody marked `passed` with no record, goes back to the
-validator. It does so twice in a row; the third time it is parked at `needs-human` and you are told.
+validator. It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
+it is parked at `needs-human` and you are told.
 Any other result, that one included, starts the count again.
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
-only if origin still has that commit. A refused push ends the validation at `needs-human`, because
+only if origin still has that commit. If the branch has merge commits, it merges the base in instead,
+because a rebase drops what was changed inside them. A refused push ends the validation at `needs-human`, because
 `merge.sh` merges what is on origin. A rule that forbids force pushes to `factory/*` does this to every
 PR that falls behind.
 

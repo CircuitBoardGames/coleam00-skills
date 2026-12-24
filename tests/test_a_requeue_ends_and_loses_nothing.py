@@ -117,6 +117,18 @@ def test_two_requeues_in_a_row_and_the_third_reaches_a_human(held):  # noqa: F81
     assert "REQUEUED" in out and _state(held) == "state: open", out
 
 
+def test_each_further_slot_allows_one_more_requeue(held):  # noqa: F811
+    """With four, three other PRs can merge first, and each of them moves the base branch."""
+    _move_main(held)
+    for lap in range(5):
+        held.record("passed")
+        rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_MAX_PARALLEL="4")
+        assert "REQUEUED" in out and _state(held) == "state: open", (lap, out)
+    held.record("passed")
+    rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_MAX_PARALLEL="4")
+    assert "REQUEUE_LIMIT" in out, out
+
+
 @pytest.mark.parametrize("between", ["failed", "rejected", "needs-human", "merged"])
 def test_an_old_count_does_not_park_a_pr_that_got_another_result__control(held, between):  # noqa: F811
     """PASSES ON BASE, which counts nothing: it is the limit above that must not reach further than a row."""
@@ -171,14 +183,32 @@ def test_a_commit_pushed_late_survives_the_rebase_and_is_what_merges(live):
 
 
 @needs_bwrap
+def test_what_a_person_changed_inside_a_merge_commit_survives(live):
+    live.pushes("main", "moved.py")
+    person = live.root.parent / "person"
+    _git(person, "fetch", "-q", "origin")
+    _git(person, "checkout", "-q", "-B", "factory/issue-3", "origin/factory/issue-3")
+    _git(person, "merge", "-q", "--no-commit", "--no-ff", "origin/main")
+    (person / "by_person.py").write_text("mine = 1\n")
+    _git(person, "add", "by_person.py")
+    _git(person, "commit", "-q", "-m", "merge main, with an edit")
+    _git(person, "push", "-q", "origin", "factory/issue-3")
+    live.pushes("main", "moved_again.py")
+    live.label("needs-review")
+    rc, out, _ = live.validate()
+    assert rc == 0 and "git merge" in out and "CHANGES_REQUESTED" in out, out
+    assert {"by_person.py", "moved.py", "moved_again.py", "widget.py"} <= set(live.files()), live.files()
+
+
+@needs_bwrap
 def test_a_commit_pushed_during_the_rebase_survives_it(live):
     """The push is refused when origin is no longer at the commit the rebase began with, whatever was fetched since."""
     live.pushes("main", "moved.py")
     script = live.root / "factory/run-workflow.sh"
     late = f"{live.root.parent}/late.sh"
     person = live.root.parent / "person"
-    script.write_text(script.read_text().replace('      if git -C "$WT" rebase "$BASE"',
-                                                 f'      bash {late}\n      if git -C "$WT" rebase "$BASE"', 1))
+    script.write_text(script.read_text().replace('      if git -C "$WT" $UPDATE "$BASE"',
+                                                 f'      bash {late}\n      if git -C "$WT" $UPDATE "$BASE"', 1))
     assert late in script.read_text()
     with open(late, "w") as f:
         f.write(f"cd {person} && command git fetch -q && command git checkout -q -B factory/issue-3 "

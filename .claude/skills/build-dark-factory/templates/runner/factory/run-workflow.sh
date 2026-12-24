@@ -686,8 +686,14 @@ case "$WORKFLOW" in
       else
         git worktree add "$WT" "$BRANCH" >/dev/null 2>&1 || escalate "could not check out $BRANCH to rebase it"
       fi
-      if git -C "$WT" rebase "$BASE" >/dev/null 2>&1; then
-        log "REBASED $BRANCH onto $BASE; everything below judges the rebased tree"
+      # A rebase leaves merge commits out, and with them whatever a person changed inside one. A branch
+      # that has any gets the base merged in instead; the PR is squashed in the end either way.
+      UPDATE=rebase
+      MERGES="$(git log --merges --format=%H "$BASE..$WAS")" || escalate "could not read the commits of $BRANCH"
+      [ -z "$MERGES" ] || UPDATE="merge -q --no-edit"
+      # shellcheck disable=SC2086  # the words of UPDATE are the command
+      if git -C "$WT" $UPDATE "$BASE" >/dev/null 2>&1; then
+        log "REBASED $BRANCH onto $BASE (git ${UPDATE%% *}); everything below judges the resulting tree"
         # The lease names the commit the rebase started from. Without it git compares with what it
         # fetched last, which a fetch in another process moves on. And a refused push ends here:
         # merge.sh merges what is on origin, so no verdict on the rebased commits could ever merge.
@@ -697,7 +703,7 @@ case "$WORKFLOW" in
         fi
         CHECKOUT="$BRANCH"
       else
-        git -C "$WT" rebase --abort >/dev/null 2>&1 || true
+        git -C "$WT" "${UPDATE%% *}" --abort >/dev/null 2>&1 || true
         prepare_worktree_path "$WT"
         escalate "$BRANCH conflicts with $BASE and cannot be rebased automatically. A human has to resolve the conflict; the factory will not guess at a merge."
       fi

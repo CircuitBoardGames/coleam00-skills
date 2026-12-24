@@ -121,8 +121,10 @@ PRIORITIES = ["critical", "high", "medium", "low"]
 
 # How often in a row merge.sh may send one PR back to the validator. Each time costs a whole
 # validation, and an open PR comes before every issue, so without a limit a PR that can never merge
-# pays for the judge for ever and stops all other work.
-REQUEUE_LIMIT = 2
+# pays for the judge for ever and stops all other work. One more for each PR that is validated beside
+# it, because every one of those that merges first moves the base branch.
+_SLOTS = os.environ.get("FACTORY_MAX_PARALLEL", "")
+REQUEUE_LIMIT = 1 + max(1, int(_SLOTS) if _SLOTS.isdecimal() else 1)
 
 
 def _requeues(target: str) -> str:
