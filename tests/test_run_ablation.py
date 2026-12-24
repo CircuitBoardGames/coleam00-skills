@@ -1128,3 +1128,43 @@ def test_a_link_by_way_of_a_name_with_a_carriage_return_is_followed(tmp_path):
     patch.write_text("--- a/one.json\n+++ b/one.json\n@@ -1 +1 @@\n-{}\n+[]\n")
     out = _patched_dry_run(tmp_path, patch, "--no-hooks")
     assert out.returncode == 2 and "touches one.json (what .mcp.json links to or through)" in out.stderr, out
+
+
+SETTINGS = {"permissions": {"allow": ["Read"]}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "old"}]}]}}
+NEW_HOOK = {**SETTINGS, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "new"}]}]}}
+
+
+def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: str = "") -> Path:
+    """A patch that takes the committed settings.json from `was` to `now`; None is no file."""
+    root, patch = _committed_repo(tmp_path), tmp_path / "settings.patch"
+    file = root / ".claude/settings.json"
+    file.parent.mkdir()
+    for settings in (was, now):
+        file.unlink(missing_ok=True)
+        if settings is not None:
+            file.write_text(json.dumps(settings, indent=1) + "\n")
+        ra.git(["add", "-A"], root)
+        if settings is was:
+            ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "was"], root)
+    patch.write_text(ra.git(["diff", "--cached"], root) + more)
+    ra.git(["reset", "-q", "--hard"], root)
+    return patch
+
+
+ADD_FILE = "--- /dev/null\n+++ b/RULES.md\n@@ -0,0 +1 @@\n+rule\n"
+
+
+@pytest.mark.parametrize("was, now, more", [(SETTINGS, NEW_HOOK, ""), (SETTINGS, NEW_HOOK, ADD_FILE), (None, {"hooks": SETTINGS["hooks"]}, ""),
+                                            ({"hooks": SETTINGS["hooks"]}, None, "")], ids=["changed", "and-a-rule", "added", "removed"])
+def test_a_patch_to_a_hook_is_refused_under_no_hooks(tmp_path, was, now, more):
+    """Before the fix two arms were paid for that both ran no hook, so the new one was never tested."""
+    out = _patched_dry_run(tmp_path, _settings_patch(tmp_path, was, now, more), "--no-hooks")
+    assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.json" in out.stderr, out
+
+
+@pytest.mark.parametrize("now, extra", [({**NEW_HOOK, "permissions": {}}, ["--no-hooks"]), (NEW_HOOK, []),
+                                        (NEW_HOOK, ["--no-hooks", "--runner", "true"])], ids=["other-keys", "hooks-on", "runner"])
+def test_a_patch_to_settings_that_still_count_is_accepted__control(tmp_path, now, extra):
+    """PASSES ON BASE: --no-hooks leaves the other settings in force, and --runner ignores the flag."""
+    out = _patched_dry_run(tmp_path, _settings_patch(tmp_path, SETTINGS, now), *extra)
+    assert out.returncode == 0, out.stderr

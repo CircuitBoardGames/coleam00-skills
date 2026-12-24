@@ -50,10 +50,10 @@ SURFACES = ("user-claude-md", "memory", "caches")
 
 # ---------------------------------------------------------------- git plumbing
 
-def git(args: list[str], cwd: Path, check: bool = True) -> str:
+def git(args: list[str], cwd: Path, check: bool = True, env: dict | None = None) -> str:
     """What git printed, every byte of it: read as text, CRLF would become LF, in a diff and in a file name.
     A byte that is not UTF-8 is a surrogate here, and `diff_bytes` turns it back."""
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True)
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, env=env)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
     return p.stdout.decode("utf-8", "surrogateescape")
@@ -494,6 +494,25 @@ def touched(root: Path, name: str, patched: set[str]) -> str | None:
     return None
 
 
+def changes_only_hooks(root: Path, name: str, patch: Path) -> bool:
+    """Whether the patch leaves this settings file as HEAD has it, but for its hooks. It is applied to an index and
+    an object store of its own, so the repo gets nothing. Not when that cannot be told."""
+    said = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="ablate-patch-") as tmp:
+            objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], root).rstrip("\n")
+            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_OBJECT_DIRECTORY": tmp,
+                   "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+            for step in (["read-tree", "HEAD"], ["apply", "--cached", "--whitespace=nowarn", str(patch)]):
+                git(step, root, env=env)
+                settings = json.loads(git(["cat-file", "blob", f":{name}"], root, check=False, env=env) or "{}")
+                settings.pop("hooks", None)
+                said.append(json.dumps(settings, sort_keys=True))
+    except (RuntimeError, ValueError, AttributeError, TypeError):    # not in HEAD, or no JSON object
+        return False
+    return said[0] == said[1]
+
+
 def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
             targets: list[dict], model: str | None, runner: str | None,
             timeout: int, keep: bool, no_hooks: bool = False,
@@ -743,6 +762,11 @@ def main() -> int:
             if where := touched(root, name, patched):
                 print(f"The variant patch touches {printable(where)}, which these flags {fate}, so it "
                       "cannot be tested. Take that file out of the patch.", file=sys.stderr)
+                return 2
+        for name in SETTINGS_FILES if args.no_hooks and not args.runner else ():
+            if name in patched and changes_only_hooks(root, name, patch):
+                print(f"The variant patch changes nothing but hooks in {name}, and --no-hooks turns every hook "
+                      "off in both arms, so it cannot be tested. Take that file out of the patch.", file=sys.stderr)
                 return 2
     elif not targets and not strip_surfaces:
         print(f"No {args.scope}-scope AI layer artifacts under {root}.")

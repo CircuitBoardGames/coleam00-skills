@@ -90,6 +90,9 @@ the repo-local `.git/info/exclude` (never an edit to the tracked `.gitignore`).
 **Hooks run in both arms by default.** If any hook acts on the world rather than only guarding the
 session (merges, deploys, notifies, spends), pass `--no-hooks`: it disables every hook in both arms.
 That also removes context a hook injects, so the report must say hook-delivered rules were not under test.
+A `--variant-patch` that changes nothing but hooks in `.claude/settings.json` or `.claude/settings.local.json` would test
+nothing then, and is refused. One that changes only a script that a hook calls, or a file that the settings file links to,
+tests nothing either, and is not noticed: use `--hooks-only` for hook text.
 
 **What of the target repo can still start a command when its hooks are off.** That is `--no-hooks`, `--strip-surface caches`, `--stripped-plugin` and `--hooks-only`. From the Claude Code documentation (`permissions`, "What runs before you trust a folder"; `settings-reference`; `skills`; `permission-modes`; `mcp`), not measured here. `claude -p` never shows the trust dialog, and every run is in a folder nobody has trusted.
 - **`.mcp.json`: closed.** `claude -p` connects the servers it names without asking, which starts their commands, and `disableAllHooks` does not cover them. All four modes leave the file out of both arms' trees (the plan says so, and `removed` of each run in `summary.json`), and refuse a `--variant-patch` that touches it or the file it links to. **So in all four modes neither arm has the repo's MCP tools: grade every rule that names one of them `n/a`, and name those rules in the report as not under test.** Both arms break such a rule, which otherwise reads as "ignored even when loaded" and gets a good rule deleted. MCP servers from the user's own configuration, from a `--stripped-plugin`, and under `--no-hooks` from an installed plugin that the project's `enabledPlugins` turns on, still start.
