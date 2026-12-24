@@ -40,7 +40,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from map_layer import ALWAYS, ONDEMAND, iter_matches  # noqa: E402
+from map_layer import ALWAYS, ONDEMAND, iter_matches, printable  # noqa: E402
 
 CONTROL, STRIPPED = "control", "stripped"
 # Always-loaded surfaces that live OUTSIDE the repo layer, strippable one arm at a time.
@@ -698,7 +698,7 @@ def main() -> int:
         check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)
         if check.returncode:
-            print(f"The variant patch does not apply to {root}: {check.stderr.strip()}",
+            print(f"The variant patch does not apply to {root}: {printable(check.stderr.strip())}",
                   file=sys.stderr)
             return 2
         lost = {".mcp.json": "leave out of"} if no_mcp else {}
@@ -707,7 +707,7 @@ def main() -> int:
         patched = patched_paths(root, patch) if lost else set()
         for name, verb in lost.items():
             if where := touched(root, name, patched):
-                print(f"The variant patch touches {where}, which these flags {verb} both arms, so it "
+                print(f"The variant patch touches {printable(where)}, which these flags {verb} both arms, so it "
                       "cannot be tested. Take that file out of the patch.", file=sys.stderr)
                 return 2
     elif not targets and not strip_surfaces:
@@ -741,7 +741,7 @@ def main() -> int:
     for line in listed(cache_commands):
         print(f"          {line}")
     for t in targets[:12]:
-        print(f"          - {t['path']}")
+        print(f"          - {printable(t['path'])}")
     if len(targets) > 12:
         print(f"          ... and {len(targets) - 12} more")
 
@@ -749,14 +749,14 @@ def main() -> int:
     if deps:
         print("\nBUILD DEPENDENCY WARNING - this repo's own source reads its AI layer:")
         for d in deps[:5]:
-            print(f"          {d}")
+            print(f"          {printable(d)}")
         print("        The stripped arm may fail to build. That is a broken experiment,")
         print("        not an agent regression. Consider --scope always.")
     mcp_deps = build_dependencies(root, [{"path": ".mcp.json"}]) if mcp_left_out else []
     if mcp_deps:
         print("\nBUILD DEPENDENCY WARNING - this repo's own source reads .mcp.json, which BOTH arms lack:")
         for d in mcp_deps[:5]:
-            print(f"          {d}")
+            print(f"          {printable(d)}")
         print("        Both arms may fail to build or test. That is a broken experiment, not a finding.")
 
     total = args.runs * 2
@@ -828,7 +828,7 @@ def main() -> int:
             records.append(rec)
             mark = "ok " if rec["ok"] else "!! "
             print(f"  {mark} {arm}/{i}  {rec['duration_s']}s  "
-                  f"{len(rec.get('files_changed') or [])} files  {rec.get('note', '')}")
+                  f"{len(rec.get('files_changed') or [])} files  {printable(rec.get('note', ''))}")
 
     records.sort(key=lambda r: (r["arm"], r["index"]))
     for rec in records:

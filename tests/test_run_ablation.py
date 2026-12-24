@@ -812,6 +812,56 @@ def test_a_patch_that_removes_trailing_blanks_is_read_under_any_git_setting(tmp_
     assert ra.patched_paths(root, patch) == {"a.txt"}
 
 
+HOSTILE = "Règle à lire\x1b[2K\n  ok  fake"          # and a reader still reads the accents and the spaces
+SPELLED = r"Règle à lire\x1b[2K\n  ok  fake"
+
+
+@pytest.mark.parametrize("place, extra, says", [
+    ("map", None, f".claude/rules/{SPELLED}.md"),
+    ("stripped", [], f"- .claude/rules/{SPELLED}.md"),
+    ("not-utf8", [], r"- .claude/rules/x\udcff.md"),
+    ("reads-layer", [], f"{SPELLED}.py references CLAUDE.md"),
+    ("reads-mcp", ["--no-hooks"], f"{SPELLED}.py references .mcp.json"),
+    ("link", ["--no-hooks", "--variant-patch"], f"touches {SPELLED} (what .mcp.json links to)"),
+    ("patch-error", ["--variant-patch"], r"Règle à lire?[2K\n  ok  fake: No such file"),      # git masks the rest
+    ("run-note", ["--variant-patch"], r"Règle à lire?[2K\n  ok  fake: No such file"),
+], ids=["map", "stripped", "not-utf8", "reads-layer", "reads-mcp", "link", "patch-error", "run-note"])
+def test_a_file_name_from_the_repo_cannot_hide_or_fake_a_line(tmp_path, place, extra, says):
+    root = _committed_repo(tmp_path)
+    (root / ".claude/rules").mkdir(parents=True)
+    name = {"map": f".claude/rules/{HOSTILE}.md", "stripped": f".claude/rules/{HOSTILE}.md",
+            "not-utf8": os.fsdecode(b".claude/rules/x\xff.md"), "reads-layer": f"{HOSTILE}.py",
+            "reads-mcp": f"{HOSTILE}.py"}.get(place, HOSTILE)
+    (root / name).write_text({"reads-layer": "CLAUDE.md\n", "reads-mcp": ".mcp.json\n"}.get(place, "a\n"))
+    if place == "link":
+        (root / ".mcp.json").symlink_to(HOSTILE)
+    elif place == "reads-mcp":
+        (root / ".mcp.json").write_text("{}")
+    ra.git(["add", "-A"], root)
+    if place == "run-note":                                       # there for the check, not in the runs' HEAD
+        ra.git(["rm", "-q", "--cached", "--", name], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "names"], root)
+    if place == "patch-error":
+        (root / name).unlink()
+    quoted = '"%s/R\\303\\250gle \\303\\240 lire\\033[2K\\n  ok  fake"'
+    patch = tmp_path / "names.patch"
+    patch.write_text(f"--- {quoted % 'a'}\n+++ {quoted % 'b'}\n@@ -1 +1 @@\n-a\n+b\n")
+    task = tmp_path / "task.md"
+    task.write_text("do a thing")
+    if place == "map":
+        args = ["map_layer.py", str(root)]
+    else:
+        args = ["run_ablation.py", str(root), "--task-file", str(task), *extra,
+                *([str(patch)] if "--variant-patch" in extra else []),
+                *(["--runner", "true", "--runs", "1", "--out", str(tmp_path / "out")] if place == "run-note"
+                  else ["--dry-run"])]
+    out = subprocess.run([sys.executable, str(SCRIPTS / args[0]), *args[1:]], capture_output=True,
+                         env={**os.environ, "PYTHONUTF8": "1"})
+    said = (out.stdout + out.stderr).decode("utf-8", "replace")
+    assert says in said, said
+    assert "\x1b" not in said and "\n  ok  fake" not in said and "Traceback" not in said, repr(said)
+
+
 def test_an_unrelated_hook_that_is_not_text_does_not_refuse_the_run(tmp_path):
     root = _repo(tmp_path)
     (root / ".claude").mkdir()

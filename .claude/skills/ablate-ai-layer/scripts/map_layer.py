@@ -97,6 +97,12 @@ def classify(path: Path, default: str) -> tuple[str, str]:
     return default, ""
 
 
+def printable(name: str) -> str:
+    """A name from the target repo as it may be printed: a file name can hold escape sequences and newlines,
+    which would hide or fake a line of the output. Those are spelled out; spaces and accents stay."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in name)
+
+
 def iter_matches(root: Path):
     seen = set()
     for pattern, agent, default, note in PATTERNS:
@@ -147,7 +153,7 @@ def main() -> int:
             continue
         print(f"  {header}")
         for i in group:
-            print(f"    {i['lines']:>5} ln  {i['path']:<52} {i['note']}")
+            print(f"    {i['lines']:>5} ln  {printable(i['path']):<52} {i['note']}")
         print()
 
     always = [i for i in items if i["kind"] == ALWAYS]
