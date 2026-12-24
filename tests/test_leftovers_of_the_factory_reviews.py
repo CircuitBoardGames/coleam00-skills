@@ -318,20 +318,41 @@ def test_a_deploy_prunes_its_own_old_builds_and_nothing_else(repo):  # noqa: F81
     for n in range(12):
         _write(r.root / f"builds/{n:07x}/BUILD_SHA", f"{n:07x}\n")
         os.utime(r.root / f"builds/{n:07x}", (n + 1000, n + 1000))
-    for name in ("a src", "assets"):
+    for name in ("a src", "assets", "copy-of-one"):
         _write(r.root / f"builds/{name}/x", "mine\n")
+        if name == "copy-of-one":
+            _write(r.root / f"builds/{name}/BUILD_SHA", "0000001\n")
         os.utime(r.root / f"builds/{name}", (1, 1))
-    rc, out = r.sh("bash", "factory/deploy.sh", FACTORY_HEALTH_CMD="echo UP", FACTORY_HEALTH_MARKERS="UP")
+    (r.root / "builds/HISTORY").write_text("then 0000000 deploy\n")           # the oldest, and what a rollback needs
+    (r.root / "builds/0000003/no").mkdir()
+    _write(r.root / "builds/0000003/no/file", "x\n")
+    (r.root / "builds/0000003/no").chmod(0o500)                              # rm fails here, and goes on to the older ones
+    os.utime(r.root / "builds/0000003", (1003, 1003))
+    rc, out = r.sh("bash", "factory/deploy.sh", FACTORY_HEALTH_CMD="echo UP", FACTORY_HEALTH_MARKERS="UP", QUOTING_STYLE="c")
+    (r.root / "builds/0000003/no").exists() and (r.root / "builds/0000003/no").chmod(0o700)
     assert rc == 0 and "DEPLOYED sha=" in out, out
     sha = (r.root / "builds/CURRENT").read_text().strip()
-    left = {p.name for p in (r.root / "builds").iterdir() if p.is_dir()}
-    assert left == {sha, "a src", "assets", *(f"{n:07x}" for n in range(3, 12))}, left
+    left = {p.name for p in (r.root / "builds").iterdir() if p.is_dir()} - {"0000003"}
+    assert left == {sha, "a src", "assets", "copy-of-one", "0000000", *(f"{n:07x}" for n in range(4, 12))}, left
     assert (r.root / "src/app.py").exists()
+    rc, out = r.sh("bash", "factory/deploy.sh", "--rollback")
+    assert rc == 0 and "ROLLED_BACK to=0000000" in out, out
 
 
-def _guard_on_other_letters(repo, one_case):  # noqa: F811
+@needs_bwrap
+def test_a_build_that_was_refused_counts_as_one_of_its_own(repo):  # noqa: F811
+    """BUILD_SHA was written last, so nothing would ever prune what a full disk or a refusal left behind."""
+    rc, out = repo.sh("bash", "factory/deploy.sh", FACTORY_BUILD_INCLUDE="nothing-here")
+    (build,) = (p for p in (repo.root / "builds").iterdir() if p.is_dir())
+    assert rc == 1 and "DEPLOY_REFUSED" in out and (build / "BUILD_SHA").read_text().strip() == build.name, out
+
+
+def _guard_on_other_letters(repo, one_case, name="Factory/guard.py"):  # noqa: F811
     _git(repo.root, "checkout", "-q", "-b", "work")
-    _write(repo.root / "Factory/guard.py", "x\n")
+    if name == "Harness":
+        (repo.root / name).symlink_to("evil")
+    else:
+        _write(repo.root / name, "x\n")
     repo.commit("work")
     _git(repo.root, "checkout", "-q", "main")
     _git(repo.root, "config", "core.ignorecase", one_case)
@@ -339,10 +360,23 @@ def _guard_on_other_letters(repo, one_case):  # noqa: F811
 
 
 @needs_bwrap
-def test_a_protected_name_in_other_letters_is_refused_where_it_is_the_same_file(repo):  # noqa: F811
+@pytest.mark.parametrize("name", ["Factory/guard.py", "mission.md", "Harness"], ids=["below", "itself", "a-link-in-its-place"])
+def test_a_protected_name_in_other_letters_is_refused_where_it_is_the_same_file(repo, name):  # noqa: F811
     """As on a Mac, where git sets core.ignorecase."""
-    rc, out = _guard_on_other_letters(repo, "true")
-    assert rc == 1 and "Factory/guard.py: protected file" in out, out
+    rc, out = _guard_on_other_letters(repo, "true", name)
+    assert rc == 1 and f"{name}: protected file" in out, out
+
+
+@needs_bwrap
+def test_a_link_in_place_of_a_directory_of_protected_files_is_refused(repo):  # noqa: F811
+    """The settings below it are what every later agent loads, and no path of the branch named them."""
+    _git(repo.root, "checkout", "-q", "-b", "work")
+    _write(repo.root / "conf/settings.json", "{}\n")
+    (repo.root / ".claude").symlink_to("conf")
+    repo.commit("work")
+    _git(repo.root, "checkout", "-q", "main")
+    rc, out = repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work")
+    assert rc == 1 and ".claude: protected file" in out and "conf/settings.json: " not in out, out
 
 
 @needs_bwrap
@@ -353,11 +387,12 @@ def test_a_protected_name_in_other_letters_is_another_file_elsewhere__control(re
 
 
 @needs_bwrap
-def test_a_stop_file_named_by_way_of_a_link_is_the_factorys(repo, tmp_path):  # noqa: F811
-    (tmp_path / "link").symlink_to(repo.root)
+@pytest.mark.parametrize("link, to, stop", [("link", "", "link/ops/HALT"), ("halt", "ops/HALT", "halt")], ids=["directory", "file"])
+def test_a_stop_file_named_by_way_of_a_link_is_the_factorys(repo, tmp_path, link, to, stop):  # noqa: F811
+    (tmp_path / link).symlink_to(repo.root / to)
     _git(repo.root, "checkout", "-q", "-b", "work")
     _write(repo.root / "ops/HALT", "x\n")
     repo.commit("work")
     _git(repo.root, "checkout", "-q", "main")
-    rc, out = repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work", FACTORY_STOP_FILE=f"{tmp_path}/link/ops/HALT")
+    rc, out = repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work", FACTORY_STOP_FILE=f"{tmp_path}/{stop}")
     assert rc == 1 and "ops/HALT: the factory's own state" in out, out

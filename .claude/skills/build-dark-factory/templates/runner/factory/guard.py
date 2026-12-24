@@ -214,8 +214,8 @@ def own_state(path: str, meta: list[str], files: bool) -> bool:
     """Is this change of the branch one to what the factory itself knows? `meta` is git's: modes, blobs, status."""
     p = path.replace("\\", "/").casefold()
     set_to = [os.path.join(ROOT, v) for v in (os.environ.get(n) for n in OWN_STATE_SETTINGS) if v]
-    # By its real directory too: the setting may lead here by way of a link.
-    real = [os.path.join(os.path.realpath(os.path.dirname(v)), os.path.basename(v)) for v in set_to]
+    # By its real directory too, and by what it links to: the setting may lead here by way of a link.
+    real = [r for v in set_to for r in (os.path.join(os.path.realpath(os.path.dirname(v)), os.path.basename(v)), os.path.realpath(v))]
     named = [glob.escape(name.casefold()) for name in (*(os.path.relpath(v, ROOT) for v in set_to),
                                                        *(os.path.relpath(v, os.path.realpath(ROOT)) for v in real))]
     # Part by part, as far as both go: so also a link or a file in place of a directory above one of them, and what
@@ -337,12 +337,14 @@ def main() -> int:
     print(f"GUARD_START range={rng} files={len(changed)} lines={lines} binary={binary}")
 
     files = state.backend() != "github"
-    one_case = safegit.one_case()
+    fold = str.casefold if safegit.one_case() else str
+    protected = [fold(p) for p in PROTECTED]
     violations: list[tuple[str, str]] = []
     for f in changed:
         if f in gitlinks:
             violations.append((f, "a pointer to another git repository, not a file"))
-        elif matches(f, PROTECTED) or one_case and matches(f.casefold(), [p.casefold() for p in PROTECTED]):
+        # Also a link or a file in place of a directory that holds protected files.
+        elif matches(fold(f), protected) or any(p.startswith(fold(f) + "/") for p in protected):
             violations.append((f, "protected file (FACTORY_RULES.md 5)"))
         elif f in entries and own_state(f, entries[f], files):
             violations.append((f, "the factory's own state, which no branch may bring or change (see OWN_STATE)"))

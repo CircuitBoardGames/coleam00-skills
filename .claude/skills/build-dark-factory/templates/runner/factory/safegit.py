@@ -134,7 +134,8 @@ def _config(top: Path, common: Path) -> list[tuple[str, str]]:
 def one_case() -> bool:
     """Is `Factory/guard.py` the same file as factory/guard.py here, as on a Mac? git finds that out when it makes a
     repository."""
-    return dict(_config(*_where(ROOT))).get("core.ignorecase", "").lower() in ("true", "yes", "on", "1")
+    said = dict(_config(*_where(ROOT))).get("core.ignorecase", "false")       # no value at all is true to git
+    return said.lower() not in ("false", "no", "off", "0")
 
 
 def overrides(config: list[tuple[str, str]]) -> list[tuple[str, str]]:

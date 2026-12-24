@@ -83,6 +83,7 @@ echo "DEPLOY_START sha=$SHA"
 # --- build -------------------------------------------------------------------
 rm -rf "$DEST"
 mkdir -p "$DEST"
+echo "$SHA" > "$DEST/BUILD_SHA"      # first, so that a build that stops halfway is pruned as well
 COPIED=0
 MISSING=""
 for item in $FACTORY_BUILD_INCLUDE; do
@@ -119,7 +120,6 @@ echo "BUILD_SNAPSHOT copied=$COPIED of $(echo "$FACTORY_BUILD_INCLUDE" | wc -w |
 # up until the first request that needs it.
 [ -n "$MISSING" ] && echo "BUILD_INCLUDE_MISSING:$MISSING (listed in FACTORY_BUILD_INCLUDE, not present in the tree)"
 find "$DEST" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
-echo "$SHA" > "$DEST/BUILD_SHA"
 git log -1 --pretty='%s' > "$DEST/BUILD_SUBJECT"
 
 # --- health check: it must actually start, and actually do the thing ----------
@@ -164,10 +164,15 @@ echo "$(date -u +%FT%TZ) $SHA deploy" >> "$HISTORY"
 # Keep the last 10 builds. Rollback needs the previous one warm; the other eight are
 # there so a bisect after a bad week does not need a rebuild. Only what this script built counts and
 # goes: a directory with its own name in BUILD_SHA. Name by name, because one with a space in it,
-# `builds/a src`, was two to xargs, and the second is your `src`.
-ls -1t "$BUILDS" | while IFS= read -r OLD; do
-  if [ "$(cat "$BUILDS/$OLD/BUILD_SHA" 2>/dev/null)" = "$OLD" ]; then printf '%s\n' "$OLD"; fi
-done | tail -n +11 | while IFS= read -r OLD; do rm -rf "${BUILDS:?}/${OLD:?}"; done
+# `builds/a src`, was two to xargs, and the second is your `src`. The live build and the one before it stay
+# whatever their age: builds that failed their health check count among the eight.
+PREV=$(tail -2 "$HISTORY" | head -1 | awk '{print $2}')
+QUOTING_STYLE=literal ls -1t "$BUILDS" | while IFS= read -r OLD; do
+  if [ -n "$OLD" ] && [ "$OLD" != "$SHA" ] && [ "$OLD" != "$PREV" ] \
+    && [ "$(cat "$BUILDS/$OLD/BUILD_SHA" 2>/dev/null)" = "$OLD" ]; then printf '%s\n' "$OLD"; fi
+done | tail -n +9 | while IFS= read -r OLD; do
+  rm -rf "${BUILDS:?}/${OLD:?}" || echo "PRUNE_FAILED: cannot delete all of $BUILDS/$OLD"
+done
 
 echo "DEPLOYED sha=$SHA"
 echo "LIVE: $POINTER -> $SHA"

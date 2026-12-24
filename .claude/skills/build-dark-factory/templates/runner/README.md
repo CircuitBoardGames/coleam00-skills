@@ -211,7 +211,8 @@ rm "$FACTORY_HOLDOUT_DIR/probe.txt"
 it is about to be judged against.
 
 **The guard runs from the root checkout, not from inside the worktree.** Run it in the
-worktree and a PR supplies the code that judges it.
+worktree and a PR supplies the code that judges it. Where the disk ignores case, as on a Mac, it reads the protected
+names so too: `src/ClientSecretForm.tsx` is then a `*secret*`.
 
 **A branch does not bring the factory's own state.** That is everything in `.factory/` (but for a `.gitkeep` or `.gitignore` in `.factory/runs/`), `.worktrees/` and `builds/`, the
 factory's logs, the files that `FACTORY_STOP_FILE` and `FACTORY_E2E_FLOOR_FILE` name and, on the file backend, `issues/*.md`.
