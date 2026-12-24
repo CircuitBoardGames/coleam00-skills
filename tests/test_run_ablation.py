@@ -968,10 +968,10 @@ def test_a_patch_names_the_source_of_a_copy_only_when_it_changes_it_too(tmp_path
     head = "diff --git a/a.txt b/{0}\nsimilarity index 100%\n{1} from a.txt\n{1} to {0}\n"
     edit = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
     copy, patch, named = head.format("b.txt", "copy"), tmp_path / "copy.patch", []
-    for text in (copy, copy + edit, copy + head.format("c.txt", "rename")):
-        patch.write_text(text)
+    for text in (copy, copy.replace("\n", "\r\n"), copy + edit, copy + head.format("c.txt", "rename")):
+        patch.write_bytes(text.encode())
         named.append(ra.patched_paths(root, patch))
-    assert named == [{"b.txt"}, {"a.txt", "b.txt"}, {"a.txt", "b.txt", "c.txt"}]
+    assert named == [{"b.txt"}, {"b.txt"}, {"a.txt", "b.txt"}, {"a.txt", "b.txt", "c.txt"}]
 
 
 def test_an_unrelated_hook_that_is_not_text_does_not_refuse_the_run(tmp_path):
@@ -1101,3 +1101,30 @@ def test_the_recall_arm_flags_refuse_what_would_defeat_them(tmp_path, extra, say
     out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(tmp_path), "--task-file",
                           str(task), *extra, "--dry-run"], capture_output=True, text=True)
     assert out.returncode == 2 and says in " ".join(out.stderr.split()), out.stderr
+
+
+def test_a_captured_diff_keeps_line_endings_and_every_other_byte(tmp_path, monkeypatch):
+    """Before the fix the diffs were read as text: CRLF became LF, so arms that differed only there looked the same."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)         # core.autocrlf there would drop the CR in git itself
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    root = _committed_repo(tmp_path)
+    (tmp_path / "task.md").write_text("do a thing")
+    runner = r"""if [ -f CLAUDE.md ]; then printf 'caf\351\nend\n'; else printf 'caf\351\r\nend\r'; fi > new.txt"""
+    subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file", str(tmp_path / "task.md"),
+                    "--runs", "1", "--runner", runner, "--out", str(tmp_path / "out")], check=True, capture_output=True)
+    for arm, made in (("control", b"caf\xe9\nend\n"), ("stripped", b"caf\xe9\r\nend\r")):
+        subprocess.run(["git", "apply", str(tmp_path / f"out/{arm}-1.diff")], cwd=root, check=True)
+        assert (root / "new.txt").read_bytes() == made, arm
+        (root / "new.txt").unlink()
+
+
+def test_a_link_by_way_of_a_name_with_a_carriage_return_is_followed(tmp_path):
+    """Before the fix the name was read with a newline in it and found nowhere, so two arms that did not differ ran."""
+    root = _committed_repo(tmp_path)
+    (root / "one.json").write_text("{}\n")
+    (root / "a\rb.json").symlink_to("one.json")
+    (root / ".mcp.json").symlink_to("a\rb.json")
+    patch = tmp_path / "cr.patch"
+    patch.write_text("--- a/one.json\n+++ b/one.json\n@@ -1 +1 @@\n-{}\n+[]\n")
+    out = _patched_dry_run(tmp_path, patch, "--no-hooks")
+    assert out.returncode == 2 and "touches one.json (what .mcp.json links to or through)" in out.stderr, out

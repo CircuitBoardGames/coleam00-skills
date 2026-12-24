@@ -51,11 +51,16 @@ SURFACES = ("user-claude-md", "memory", "caches")
 # ---------------------------------------------------------------- git plumbing
 
 def git(args: list[str], cwd: Path, check: bool = True) -> str:
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace")
+    """What git printed, every byte of it: read as text, CRLF would become LF, in a diff and in a file name.
+    A byte that is not UTF-8 is a surrogate here, and `diff_bytes` turns it back."""
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True)
     if check and p.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {p.stderr.strip()}")
-    return p.stdout
+        raise RuntimeError(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
+    return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def diff_bytes(diff: str) -> bytes:
+    return diff.encode("utf-8", "surrogateescape")
 
 
 def repo_root(start: Path) -> Path:
@@ -458,8 +463,8 @@ def patched_paths(root: Path, patch: Path) -> set[str]:
     new, old = ([line.split("\t", 2)[2] for line in git(
         ["apply", *direction, "--whitespace=nowarn", "--numstat", "-z", str(patch)], root).split("\0") if line]
         for direction in ([], ["-R"]))
-    copied = re.findall(r"^similarity index \d+%\ncopy from (.*)\ncopy to ",
-                        patch.read_text(encoding="utf-8", errors="replace"), re.M)
+    copied = re.findall(r"^similarity index \d+%\r?\ncopy from (.*?)\r?\ncopy to ",
+                        patch.read_bytes().decode("utf-8", "surrogateescape"), re.M)
     return {*new, *(Counter(old) - Counter(copied))}
 
 
@@ -862,7 +867,7 @@ def main() -> int:
     records.sort(key=lambda r: (r["arm"], r["index"]))
     for rec in records:
         if rec.get("diff"):
-            (out / f"{rec['arm']}-{rec['index']}.diff").write_text(rec["diff"], encoding="utf-8")
+            (out / f"{rec['arm']}-{rec['index']}.diff").write_bytes(diff_bytes(rec["diff"]))
 
     summary = {
         "repo": str(root), "base_sha": sha, "scope": args.scope,
