@@ -532,9 +532,10 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
                     encoding="utf-8")
                 tracked = git(["ls-files", "--", *SETTINGS_FILES], wt).splitlines()
                 if ".claude/settings.json" not in tracked:
-                    # skip-worktree hides tracked files only, so a new one joins the base commit.
+                    # skip-worktree hides tracked files only, so a new one joins the base commit first.
                     git(["add", "-f", "--", ".claude/settings.json"], wt)
                     amend_base(wt)
+                    tracked.append(".claude/settings.json")
                 hide_stripped(wt, tracked)
                 if arm == STRIPPED and stripped_plugin:
                     rec["stripped_plugin"] = stripped_plugin

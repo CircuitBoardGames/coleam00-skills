@@ -1039,6 +1039,15 @@ def test_a_stripped_plugin_works_where_no_settings_file_is_tracked(tmp_path, fil
             "+" + json.dumps(plugins), "+?? status.txt"], rec["diff"]
 
 
+def test_an_agents_edit_to_the_replaced_settings_does_not_label_its_arm(tmp_path):
+    """Before the fix the diff showed the line that was replaced, which names the plugin in one arm only."""
+    root = _committed_repo(tmp_path)                             # no settings file is tracked
+    for arm in (ra.CONTROL, ra.STRIPPED):
+        rec = ra.run_one(root, ra.head_sha(root), arm, 1, "x", [], None, "echo '[]' > .claude/settings.json; touch new",
+                         60, False, strip_surfaces=("memory",), stripped_plugin="p@m")
+        assert rec["files_changed"] == ["new"] and "p@m" not in rec["diff"], rec
+
+
 def test_the_stripped_env_reaches_the_stripped_arm_only(tmp_path, monkeypatch):
     monkeypatch.delenv("ABLATE_PROBE", raising=False)
     root = _committed_repo(tmp_path)
