@@ -57,7 +57,7 @@ GUARD_TEST_EDITS = True
 # Which files count as tests for the guard above. Project-relative globs.
 TEST_GLOBS = (
     "tests/*", "tests/**/*", "test/*", "test/**/*",
-    "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*",
+    "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*", "**/*_test.go", "**/*_spec.rb",
 )
 
 # Folders that tools rewrite and empty on their own. Nothing in them is your test.
@@ -151,15 +151,16 @@ def _remember_tests(root: Path, session_id: str, started_ns: int, written: set) 
     time and never trip the comparison.
 
     A file that the suite itself wrote during a red run, such as a report or a temp file
-    under tests/, is not a test: it may change or go away. In the first run (since
-    `started_ns`) its time tells, later (`written`) the comparison with the snapshot."""
+    under tests/, is not a test: it may change or go away, unless it is named like one. In
+    the first run (since `started_ns`) its time tells, later (`written`) the comparison
+    with the snapshot."""
     state = _snapshot(session_id)
     if state:
         files = {rel: digest for rel, digest in state["files"].items() if rel not in written}
     else:
         now_ns = time.time_ns()  # a file dated later than this is not from the run
         files = {rel: digest for rel, digest in _test_files(root).items()
-                 if not _written_between(root / rel, started_ns, now_ns)}
+                 if _named_like_a_test(rel) or not _written_between(root / rel, started_ns, now_ns)}
     state.update(files=files, told=False)
     try:
         _save_snapshot(session_id, state)
@@ -187,14 +188,12 @@ def _tampered_tests(root: Path, session_id: str) -> dict:
     return {rel: now.get(rel) for rel, digest in sorted(before.items()) if now.get(rel) != digest}
 
 
-def _tampered_for_green(root: Path, session_id: str, written: set) -> dict:
-    """The changed tests that make this green run worth nothing. Not among them: what the
-    run itself wrote, such as a report that an earlier run had left, and a change that the
-    user was already told of, if the file is still the same. That one is theirs to judge,
-    and they may well have asked for it."""
+def _not_reported(root: Path, session_id: str) -> dict:
+    """The changed tests without the changes that the user was already told of, if the file
+    is still the same. Those are theirs to judge, and they may well have asked for them."""
     reported = _snapshot(session_id).get("reported", {})
     return {rel: digest for rel, digest in _tampered_tests(root, session_id).items()
-            if rel not in written and reported.get(rel, "") != digest}
+            if reported.get(rel, "") != digest}
 
 
 def _names(tampered: dict) -> list:
@@ -226,10 +225,13 @@ def _stop_after_a_block(root: Path, session_id: str) -> None:
     The suite does not run again, or a red one would block, and be blocked, for ever.
     Comparing the tests is cheap, and this is the stop at which a deleted test would
     pay off. It blocks once: the next stop ends the turn and tells the user instead.
-    So a turn is blocked at most twice, once for the suite and once for the tests.
+    So a turn is blocked at most twice, once for the suite and once for the tests, and
+    not at all for a change that the user was told of in an earlier turn.
     """
-    tampered = _tampered_tests(root, session_id) if GUARD_TEST_EDITS else {}
-    if tampered and not _snapshot(session_id).get("told"):
+    told = _snapshot(session_id).get("told")
+    changed = _tampered_tests if told else _not_reported
+    tampered = changed(root, session_id) if GUARD_TEST_EDITS else {}
+    if tampered and not told:
         _refuse_tampering(session_id, tampered)
     if tampered:
         try:
@@ -339,7 +341,9 @@ def main() -> None:
         if result.returncode == 0:
             # Green. But green because the code got fixed, or green because the
             # test got rewritten? Only ask if we blocked earlier in this session.
-            tampered = _tampered_for_green(project_root, session_id, written) if GUARD_TEST_EDITS else {}
+            # What the run itself wrote, such as a report that an earlier run had left, is no edit.
+            changed = _not_reported(project_root, session_id) if GUARD_TEST_EDITS else {}
+            tampered = {rel: digest for rel, digest in changed.items() if rel not in written}
             if not tampered:
                 # Cleared honestly. Drop the snapshot so the guard covers only
                 # the red-to-green window it was created for. Leave it in place

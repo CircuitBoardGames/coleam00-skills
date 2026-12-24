@@ -105,6 +105,7 @@ def test_the_next_turn_looks_again(stop, project):
     (project / "tests/test_foo.py").unlink()
     assert [stop(again=True), stop(again=True)] == [2, 0]
     assert stop() == 2  # still red
+    (project / "tests/data.json").unlink()  # the user was told of the first one only
     assert [stop(again=True), stop(again=True)] == [2, 0]
 
 
