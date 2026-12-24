@@ -31,11 +31,8 @@ def _tick(r):
     return out, calls
 
 
-@pytest.mark.parametrize("said", [{"mergeStateStatus": "BEHIND"}, {"mergeStateStatus": "UNKNOWN"}, {"mergeStateStatus": ""},
-                                  {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}],
-                         ids=["behind", "unknown", "empty", "not-even-mergeable"])
-def test_what_the_next_lap_clears_goes_to_the_next_lap_and_not_for_ever(quick, said):
-    quick.pr.update(said)
+def test_what_the_next_lap_clears_goes_to_the_next_lap_and_not_for_ever(quick):
+    quick.pr.update(mergeStateStatus="BEHIND")
     for lap in (1, 2):
         out, calls = _tick(quick)
         assert "REQUEUED" in out and quick.labels_now() == ["factory:needs-review"], (lap, out)

@@ -168,10 +168,14 @@ TOLD_FILES="merge-files-$(basename "${PR_FILE%.md}" | tr ':' '-')"
 # Exit 75 is "in the queue": the callers must not park a PR that the next tick validates or merges.
 # 75 and not a small number, because `set -e` passes on whatever a command in here exits with, and
 # `gh` says "not signed in" with 4. state.py counts the requeues and refuses one too many.
-requeue() {
+requeue() {             # requeue [stay]     stay: it remains `passed`, and only the merge is tried again
   told_over "$TOLD_FILES"
-  if OUT="$(python factory/state.py requeue "$PR_FILE" 2>&1)"; then
-    echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it if needed and judge that tree"
+  if OUT="$(python factory/state.py requeue "$PR_FILE" "$@" 2>&1)"; then
+    if [ "${1:-}" = stay ]; then
+      echo "MERGE_POSTPONED: $PR_FILE stays 'passed'; the next tick tries the merge again, with no new validation"
+    else
+      echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it if needed and judge that tree"
+    fi
     exit 75
   fi
   echo "MERGE_REFUSED: not requeued, $PR_FILE needs a human: $OUT"
@@ -213,7 +217,7 @@ VALIDATED="$(cat "$(validated_file "$PR_FILE")" 2>/dev/null || true)"
 # --- merge -------------------------------------------------------------------
 if [ "$GH" -eq 1 ]; then
   # GitHub works out `mergeable` and `mergeStateStatus` only when somebody asks, and says UNKNOWN until it has.
-  # So asking is what helps: a few times here, and then the PR goes back to the validator, counted.
+  # So asking is what helps: a few times here, and at the next ticks, counted.
   for ASKED in 1 2 3 4 5 6; do
     PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus,isCrossRepository,headRefOid)" \
       || { echo "MERGE_REFUSED: cannot read PR #$PR_NUM from GitHub"; exit 1; }
@@ -244,7 +248,8 @@ if [ "$GH" -eq 1 ]; then
     *UNKNOWN*)
       echo "MERGE_REFUSED: GitHub has not computed a merge state for PR #$PR_NUM yet (mergeable=$PR_MERGEABLE,"
       echo "  mergeStateStatus=$PR_MERGE_STATE). Not merging on an unknown."
-      requeue ;;
+      # Nothing is wrong with what was validated, and another validation would tell GitHub nothing.
+      requeue stay ;;
   esac
   [ "$PR_MERGEABLE" = "MERGEABLE" ] \
     || { echo "MERGE_REFUSED: GitHub reports mergeable=$PR_MERGEABLE"; exit 1; }

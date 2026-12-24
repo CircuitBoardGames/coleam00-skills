@@ -150,9 +150,10 @@ def _written(target: str, pairs: list[str]) -> None:
         _forget_requeues(target)
 
 
-def requeue(target: str, setter) -> int:
+def requeue(target: str, setter, stay: bool = False) -> int:
     """`passed` -> `open`, counted. Refuses past the limit, and merge.sh's callers then park the PR and
-    tell a human. That refusal starts the count again: whoever sends the PR back has looked at it."""
+    tell a human. That refusal starts the count again: whoever sends the PR back has looked at it.
+    With `stay` it is counted and remains `passed`: only the merge has to be tried again."""
     path = _requeues(target)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -163,12 +164,14 @@ def requeue(target: str, setter) -> int:
         _forget_requeues(target)
         print(f"REQUEUE_LIMIT: {target} went back to the validator {n} times in a row and still cannot be "
               f"merged. Its branch or the base branch keeps moving while it is validated, or the "
-              f"validated commit is not the one on the branch")
+              f"validated commit is not the one on the branch" if not stay else
+              f"REQUEUE_LIMIT: {target} was put off {n} times in a row, and GitHub still does not say whether "
+              f"it can be merged. Look at the PR there")
         return 1
     os.makedirs(os.path.dirname(path), exist_ok=True)      # not written is not counted: an error ends it
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(f"{n + 1}\n")
-    return setter([target, "state=open"])
+    return 0 if stay else setter([target, "state=open"])
 
 
 def backend() -> str:
@@ -452,7 +455,7 @@ def gh_main(cmd: str, argv: list[str]) -> int:
         if cmd == "set":
             return gh_set(argv)
         if cmd == "requeue":
-            return requeue(argv[0], gh_set)
+            return requeue(argv[0], gh_set, argv[1:] == ["stay"])
         if cmd == "comment":
             B.comment(argv[0], sys.stdin.read())
             return 0
@@ -541,7 +544,7 @@ def main() -> int:
     if cmd == "bump-attempt":
         return files_bump_attempt(argv)
     if cmd == "requeue":
-        return requeue(argv[0], cmd_set)
+        return requeue(argv[0], cmd_set, argv[1:] == ["stay"])
     if cmd == "stop-requested":
         print("STOP=0 (files backend has no remote stop label)")
         return 0

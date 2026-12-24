@@ -88,3 +88,32 @@ def test_a_config_sh_that_cannot_be_read_is_said(held):  # noqa: F811
     held.record("passed")
     rc, out = held.sh("bash", "factory/merge.sh", PR)
     assert rc == 0 and out.count("MERGE_NOTE: cannot read factory/config.sh") == 1, out
+
+
+# ------------------------------------------------------------------ GitHub does not say whether a PR can be merged
+UNKNOWN = [{"mergeStateStatus": "UNKNOWN"}, {"mergeStateStatus": ""}, {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}]
+
+
+def _next(r):
+    rc, out, calls = r.does("bash", "factory/orchestrator.sh", FACTORY_AUTONOMY="3")
+    return out, calls
+
+
+@pytest.mark.parametrize("said", UNKNOWN, ids=["unknown", "empty", "not-even-mergeable"])
+def test_an_unknown_merge_state_reaches_a_human_with_no_new_validation(quick, said):  # noqa: F811
+    quick.pr.update(said)
+    for tick in (1, 2):
+        out, calls = _next(quick)
+        assert "MERGE_POSTPONED" in out and "DISPATCH" not in out and not _merges(calls), (tick, out)
+        assert quick.labels_now() == ["factory:approved"], (tick, out)
+    out, calls = _next(quick)
+    assert "REQUEUE_LIMIT" in out and quick.labels_now() == ["factory:needs-human"] and not _merges(calls), out
+
+
+def test_a_merge_state_that_github_works_out_later_merges_what_was_validated(quick):  # noqa: F811
+    quick.pr.update(UNKNOWN[0])
+    _next(quick)
+    quick.pr.update(mergeStateStatus="CLEAN")
+    out, calls = _next(quick)
+    assert _merges(calls) and "MERGED branch=" in out, out
+    assert not (quick.root / ".factory/validated/gh-pr-7.requeues").exists(), "it counts against the next one"

@@ -243,10 +243,12 @@ merged by hand, because a PR that names no issue is held while it holds any.
 
 **Only the commit that was validated is merged.** `gate.sh` writes it to `.factory/validated/<pr>.txt`
 when it approves, and the next validation removes that record when it starts. A PR whose branch moved
-since, or fell behind the base, or that somebody marked `passed` with no record, or whose merge state
-GitHub has not worked out after half a minute of asking, goes back to the validator. It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
-it is parked at `needs-human` and you are told.
-Any other result, that one included, starts the count again.
+since, or fell behind the base, or that somebody marked `passed` with no record, goes back to the validator.
+It does so twice in a row (once more for each `FACTORY_MAX_PARALLEL` above 1); the next time
+it is parked at `needs-human` and you are told. A PR whose merge state GitHub has not worked out after half a minute
+of asking stays `passed`, and the next tick asks again, with no new validation. That is counted in the same row, so
+it ends at `needs-human` too. It is never merged on an unknown state, and until then it holds up new work.
+Any other result, `needs-human` included, starts the count again.
 
 **One merge at a time.** `merge.sh` takes a lock before it reads anything, so with `FACTORY_MAX_PARALLEL`
 above 1, or a run by hand beside a tick, a second merge waits for the first and then looks at what that one
