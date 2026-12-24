@@ -143,3 +143,14 @@ def test_a_node_reads_the_issue_that_was_filed_and_not_the_branchs_copy(repo, wo
     rc, out = repo.flow(workflow, pr)
     seen = [p.read_text() for p in (repo.root / ".factory/runs").glob("*/seen")]
     assert rc == 0 and len(seen) == 1 and "AS IT WAS FILED" in seen[0], (out, seen)
+
+
+# ------------------------------------------------------------------ the record that a node writes
+@pytest.mark.parametrize("was, wrote", [("state: open", "state: passed"), ("title: t", "title: \\udcff")],
+                         ids=["state", "not-utf8"])
+def test_a_record_that_the_runner_refuses_does_not_get_into_the_queue(repo, was, wrote):  # noqa: F811
+    """It stayed in .factory/prs/. The next tick took it, or, when it could not be read, ended there, and so did all the others."""
+    repo.agent.write_text(AGENT.replace(was, wrote).replace('/pr.md", "w"', '/pr.md", "w", errors="surrogateescape"'))
+    rc, out = repo.flow("implement-issue", "issues/0001-widget.md")
+    assert rc == 3 and "ESCALATE: " in out and "the PR record at .factory/prs/0001-widget.md" in out, out
+    assert repo.sh("python", "factory/state.py", "next") == (0, "triage\tissues/0002-widget.md\n")

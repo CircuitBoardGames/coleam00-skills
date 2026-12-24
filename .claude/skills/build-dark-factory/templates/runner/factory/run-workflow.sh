@@ -582,9 +582,15 @@ case "$WORKFLOW" in
       node review "$MODEL_CHEAP" "$ROOT/factory/prompts/review.md" \
         "Read,Glob,Grep,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git status:*),Write" ) \
         || escalate "review node failed"
-    [ "$PRFILE" = "$RUNDIR/pr.md" ] || [ ! -s "$RUNDIR/pr.md" ] \
-      || { mkdir -p "$(dirname "$PRFILE")" && cp "$RUNDIR/pr.md" "$PRFILE"; }
-    [ -s "$PRFILE" ] || escalate "the review node wrote no PR record at $PRFILE"
+    # On the file backend the queue is every .md file in .factory/prs/, and the dispatcher reads them all at each tick.
+    # So a record gets that name last, when nothing below has refused it: one it cannot read ends the tick for all.
+    RECORD="$PRFILE"
+    if [ "$GH" -eq 0 ]; then
+      RECORD="$PRFILE.new"
+      mkdir -p "$(dirname "$RECORD")" && rm -f "$RECORD" && { [ ! -s "$RUNDIR/pr.md" ] || cp "$RUNDIR/pr.md" "$RECORD"; } \
+        || escalate "could not write $RECORD"
+    fi
+    [ -s "$RECORD" ] || escalate "the review node wrote no PR record at $RUNDIR/pr.md"
 
     # ASSERT THE SHAPE, not just the presence. `-s` only proves the node wrote SOMETHING.
     #
@@ -597,8 +603,8 @@ case "$WORKFLOW" in
     #
     # Fail HERE, naming the missing field, rather than three steps later as "no branch".
     for key in issue title state branch; do
-      grep -qE "^${key}:[[:space:]]*[^[:space:]]" "$PRFILE" \
-        || escalate "the PR record at $PRFILE has no '$key:' in its front matter. The review prompt must emit the full front-matter block (issue/title/state/branch/attempts) - without it the independent validator cannot find the branch and this PR can never be validated."
+      grep -qE "^${key}:[[:space:]]*[^[:space:]]" "$RECORD" \
+        || escalate "the PR record at $RECORD has no '$key:' in its front matter. The review prompt must emit the full front-matter block (issue/title/state/branch/attempts) - without it the independent validator cannot find the branch and this PR can never be validated."
     done
     log "PR_RECORD_OK front matter complete"
 
@@ -606,11 +612,11 @@ case "$WORKFLOW" in
     # merged by the next tick with no validation, and another issue's name in it parks or closes
     # that issue. So what the runner knows, the runner writes.
     if [ "$GH" -eq 0 ]; then
-      PR_STATE="$(read_fm state "$PRFILE")"
+      PR_STATE="$(read_fm state "$RECORD")"
       [ "$PR_STATE" = "open" ] \
-        || escalate "the PR record at $PRFILE says 'state: $PR_STATE'. A new one is 'open'; only a validation moves it on"
-      python factory/state.py set "$PRFILE" "issue=issues/$ISSUE_ID.md" "branch=$BRANCH" attempts=0 \
-        || escalate "could not write the issue and the branch into the PR record at $PRFILE"
+        || escalate "the PR record at $RECORD says 'state: $PR_STATE'. A new one is 'open'; only a validation moves it on"
+      python factory/state.py set "$RECORD" "issue=issues/$ISSUE_ID.md" "branch=$BRANCH" attempts=0 && mv "$RECORD" "$PRFILE" \
+        || escalate "could not write the issue and the branch into the PR record at $RECORD"
     fi
 
     if [ "$GH" -eq 1 ]; then
