@@ -2,7 +2,7 @@
 heredocs and wrapper options. Every command here is JSON on the hook's stdin; none is run. All fail on
 34e53feae4, the first version that split a line into commands, except test_what_really_shows_a_secret_or_deletes_is_refused:
 that one fails on 0927b9db61, before the split, and holds what the split won. The tests from "the second review" on fail
-on fec1caf017 instead, but for those named __control."""
+on fec1caf017 instead, those from "the third review" on fail on d14f0466ae, but for those named __control."""
 import importlib.util
 import io
 import json
@@ -320,12 +320,16 @@ def test_a_group_in_a_case_branch_is_read__control(code):
 WORDS = "a " * 50000
 
 
+def limit_cpu():
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+
+
 def verdict_in_5_s(command):
     """Exit code of the real process, which the kernel stops after 5 s of CPU time: the wall clock says little on a
     loaded machine. The hook has 15 s, and Claude Code runs the command when they are over."""
     return subprocess.run(
         [sys.executable, str(HOOK)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
-        text=True, capture_output=True, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (5, 5))).returncode
+        text=True, capture_output=True, preexec_fn=limit_cpu).returncode
 
 
 @pytest.mark.parametrize("command", [
@@ -354,18 +358,23 @@ def test_a_long_script_for_another_shell_is_allowed__control():
     assert verdict_in_5_s(f"ssh host bash <<'A'\nsudo bash <<'B'\n{step}B\nA") == 0
 
 
-def test_a_command_that_takes_too_long_to_read_is_refused():
-    """Whatever makes it slow. The check stands still for 3 s here, and the hook may take a fifth of one."""
+@pytest.mark.parametrize("prepare, check", [
+    ("", 're.fullmatch(r"\\w*c\\w*", "c" * 200000 + "!")'),  # minutes in one call, and no other thread runs meanwhile
+    ("del signal.setitimer", "time.sleep(3)"),  # as on Windows
+], ids=["one-regex-call", "no-signal__control"])
+def test_a_command_that_takes_too_long_to_read_is_refused(prepare, check):
+    """Whatever makes it slow. The hook may take a fifth of a second here. The regex case fails on d14f0466ae."""
     script = f"""
-import importlib.util, time
+import importlib.util, re, signal, time
+{prepare}
 spec = importlib.util.spec_from_file_location("slow", {str(HOOK)!r})
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 guard.GIVE_UP_AFTER = 0.2
-guard.is_secret_access = lambda *call: time.sleep(3)
+guard.is_secret_access = lambda *call: {check}
 guard.main()
 """
-    done = subprocess.run([sys.executable, "-c", script], text=True, capture_output=True,
+    done = subprocess.run([sys.executable, "-c", script], text=True, capture_output=True, preexec_fn=limit_cpu,
                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "true"}}))
     assert done.returncode == 2 and "takes too long to check" in done.stderr
 
@@ -376,3 +385,73 @@ def test_a_joined_rm_is_refused_even_if_the_scanner_fails(code, monkeypatch):
     monkeypatch.setattr(guard, "_commands", fail)
     assert code("rm -rf /x") == 2
     assert code("git status") == 0  # any other error still lets the call through
+
+
+# --- the third review: one slow regex call, what a container prints, and files sent to another machine
+
+@pytest.mark.parametrize("command", [
+    "sed -i " + "1" * 40000 + " x; cat .env",
+    "sed -i " + "1" * 40000 + " x; rm -r -f /x",
+    "bash -" + "c" * 40000 + "! x; cat .env",
+    "bash -" + "x" * 40000 + "! x; cat .env; : .env.example",
+], ids=["digits", "digits-rm", "bash-c", "bash-x"])
+def test_a_long_word_is_read_within_the_time_limit(command):
+    assert verdict_in_5_s(command) == 2
+
+
+def test_the_quicker_patterns_match_as_before__control(code):
+    assert code(SETUP + "sed -i -e '3s/a/b/' -e '10,200d' .env") == 0
+    assert code("bash -lic env") == code("bash -xc '. .env'; : .env.example") == 2
+
+
+STARTED = SETUP + "docker run -d --name x --env-file .env app; "
+
+
+@pytest.mark.parametrize("command", [
+    SETUP + "docker run --rm --env-file .env --entrypoint=env app",
+    SETUP + "docker run --rm --env-file .env app /usr/bin/env",
+    SETUP + "docker compose --env-file .env run web /usr/bin/env",
+    SETUP + "docker run --rm --env-file .env app sh -c 'echo \"db=$DATABASE_URL\"'",
+    STARTED + "docker exec x env",
+    STARTED + "docker exec x sh -c 'echo $DATABASE_URL'",
+    STARTED + "docker inspect x",
+    STARTED + "docker container inspect -f '{{json .Config}}' x",
+])
+def test_a_container_that_prints_its_env_file_is_refused(code, command):
+    assert code(command) == 2
+
+
+@pytest.mark.parametrize("command", [
+    SETUP + "docker run --env-file .env -v ./config:/app/config app",
+    SETUP + "docker compose --env-file .env up",
+    SETUP + "docker run --env-file .env -e APP_ENV=config app",
+    SETUP + "docker run --env-file .env app sh -c 'echo migrating; psql \"$DATABASE_URL\" -f x.sql'",
+    STARTED + "docker inspect -f '{{.State.Health.Status}}' x",
+    STARTED + "docker exec x npm test",
+    "docker network inspect web || docker network create web; " + STARTED,
+])
+def test_a_container_that_only_uses_its_env_file_is_allowed__control(code, command):
+    assert code(command) == 0
+
+
+DOCKERFILE = " <<'EOF'\nFROM a\nENV A=1\nEOF"
+
+
+@pytest.mark.parametrize("command", [
+    "ssh host 'cat > Dockerfile'" + DOCKERFILE,
+    "ssh host 'cd app && cat > Dockerfile && docker build .'" + DOCKERFILE,
+    "ssh host sudo tee /app/Dockerfile" + DOCKERFILE,
+    "docker exec -i web sh -c 'cat > Dockerfile'" + DOCKERFILE,
+    "ssh -- host 'cp .env.example .env'",
+])
+def test_a_file_sent_to_another_machine_is_text(code, command):
+    assert code(command) == 0
+
+
+@pytest.mark.parametrize("remote", [
+    "ssh host", "ssh -p 22 host 'bash -s'", "ssh host sudo -i", "ssh host 'cd app && bash'", "ssh host 'cat | sh'",
+    "ssh host 'cat > f; bash f'", "ssh host '$SHELL'", "ssh host 'eval \"$(cat)\"'",
+    "docker exec -i web sh", "docker exec -i web sh -c 'bash -s'",
+])
+def test_input_that_a_remote_shell_runs_is_refused__control(code, remote):
+    assert code(remote + " <<'EOF'\nenv\nEOF") == 2

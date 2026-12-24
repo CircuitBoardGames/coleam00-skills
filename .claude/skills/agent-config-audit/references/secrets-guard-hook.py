@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
 import threading
 
@@ -82,7 +83,10 @@ _POINTS_AT_FILE = re.compile(
     r"|--(?:kubeconfig|userconfig|config-file|env-file|exclude)(?:=|$)"
 )
 # With `--env-file`, a command in a container or a subcommand that prints what was loaded.
-_PRINTS_ENV_FILE = re.compile(r"(?:^|[\s;&|(])(?:env|export|set|declare|config|convert)(?:$|[\s;&|)])")
+_PRINTS_ENV_FILE = re.compile(
+    r"(?:^|[\s;&|(]|--entrypoint=|/bin/)(?:env|export|set|declare|compgen|config|convert)(?:$|[\s;&|)])")
+# A `docker inspect --format` that prints it too: `{{json .}}`, `{{.Config.Env}}`, not `{{.State.Status}}`.
+_FORMATS_ENV = re.compile(r"Env|\.Config(?!\.)|[.$](?![A-Za-z.])")
 
 # ...and they do not only live in FILES. Each of these reads them straight out of
 # the process environment, which a file-only guard waves right through.
@@ -158,7 +162,7 @@ _MESSAGES = {
 # Editing code that can only change text. Other sed commands read and write files, or run a program.
 _SUBSTITUTE = r"s([^\w\s\\({\[<])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gIi\d]*(?=[\s;]|$)"
 _EDITS = {
-    "sed": re.compile(r"[\s;]*(?:(?:(?:\d+|\$|/(?:\\.|[^/\\\n])*/)[\s,]*){0,2}!?(?:" + _SUBSTITUTE
+    "sed": re.compile(r"[\s;]*(?:(?:(?:\d{1,9}|\$|/(?:\\.|[^/\\\n])*/)[\s,]*){0,2}!?(?:" + _SUBSTITUTE
                       + r"|d(?=[\s;]|$)|[aic][^\n]*)[\s;]*|$)"),
     "perl": re.compile(r"[\s;]*(?:" + _SUBSTITUTE + r"[\s;]*|$)"),
 }
@@ -530,7 +534,7 @@ def _takes_next(option: str, with_value: list) -> bool:
     short, *long = with_value
     if option.startswith("--"):
         return len(option) > 2 and any(name.startswith(option[2:]) for name in long)
-    letter = next((i for i, char in enumerate(option) if i and char in short), 0)
+    letter = next((i for i, char in enumerate(option) if char in short), 0)
     return bool(letter) and letter == len(option) - 1
 
 
@@ -579,8 +583,6 @@ def _remote(name: str, args: list):
     found, place, i = name == "ssh", False, 0
     while i < len(args):
         arg = args[i]
-        if arg == "--":
-            return i + 1 if place else None
         if arg.startswith("-"):
             i += _takes_next(arg, options)
         elif place:
@@ -597,16 +599,28 @@ def _remote(name: str, args: list):
 
 def _script_at(args: list):
     """Index of the script in the arguments of a shell: `-c X`, `-ce X`, `-c -- X`."""
-    i = next((i for i, arg in enumerate(args) if re.fullmatch(r"-\w*c\w*", arg)), len(args)) + 1
+    i = next((i for i, arg in enumerate(args) if re.fullmatch(r"-[^\Wc]*c\w*", arg)), len(args)) + 1
     while i < len(args) and args[i].startswith(("-", "+")):
         i += 2 if re.fullmatch(r"[-+]\w*[oO]", args[i]) else 1
     return i if i < len(args) else None
+
+
+def _input_use(script: str) -> int:
+    """What a shell that is given this script does with its input: `cat > Dockerfile` stores it.
+    A script that starts another shell, or a command that cannot be told, runs it."""
+    def runs(command):
+        name = _name_and_args(command)[0]
+        return name.startswith("$") or not name and any(_base(w) in (*_SHELLS, "sudo", "doas") for w in command.words)
+    return max((_RUN if runs(command) else use for command, use, _ in _commands(script)), default=_RUN)
 
 
 @functools.lru_cache(maxsize=None)  # one command can own thousands of substitutions
 def _use(command: _Command, as_words: bool) -> int:
     """What the command does with text it gets, on its input or as words."""
     name, args = _name_and_args(command)
+    if not as_words and name != "eval":
+        for script, _, _ in _scripts(command, _DATA, _DATA):  # there is one at most
+            return _input_use(script)
     if name in _SHELLS or name in ("eval", "source", ".", "ssh"):
         return _RUN
     if not name or name in _MESSAGES or _only_names(name, args):
@@ -699,10 +713,23 @@ def _prints_variables(command: _Command) -> bool:
         return not args or not all(re.fullmatch(r"[-+][aefmuo]+|allexport|errexit|nounset|pipefail", a) for a in args)
     if name in ("declare", "typeset", "readonly", "local", "compgen"):
         return True
-    if name in _SHELLS and any(re.fullmatch(r"-\w*[xv]\w*", arg) for arg in args):
+    if name in _SHELLS and any(re.fullmatch(r"-[^\Wxv]*[xv]\w*", arg) for arg in args):
         return True
     texts = [*args, *command.texts]
     return (_only_names(name, args) or name in _FILTERS) and any(map(_VARIABLE.search, texts))
+
+
+def _prints_env_file(command: _Command) -> bool:
+    """True if a command would show what `--env-file` loads, in it or in a container started before."""
+    name, args = _name_and_args(command)
+    if name in _CONTAINERS and "inspect" in (args[:1] if args[:1] != ["container"] else args[1:2]):
+        formats = [arg for arg in args if "{{" in arg]
+        return not formats or any(map(_FORMATS_ENV.search, formats))
+    if not any(arg.startswith("--env-file") for arg in args) and not (name in _CONTAINERS and "exec" in args):
+        return False
+    scripts = [inner for arg in args if "$" in arg and re.search(r"\s", arg) for inner, _, _ in _commands(arg)]
+    return any(map(_PRINTS_ENV_FILE.search, args)) or any(
+        _name_and_args(inner)[0] in ("echo", "printf") and any(map(_VARIABLE.search, inner.words)) for inner in scripts)
 
 
 def _values(args: list, letters: str, long: str) -> tuple:
@@ -754,19 +781,20 @@ def _is_mount(option: str, value: str) -> bool:
     return sum(secret) > 1 or "mount" not in option and secret[:1] != [True]
 
 
-def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False) -> list:
+def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False,
+           prints: bool = False) -> list:
     """The words and texts of a command, minus those that cannot show a file's content.
 
     `[ -f .env ] || cp .env.example .env` is how a project is set up from its template:
     the first half only tests for the file, the second only writes it. `quiet`: no command
     in the line shows a file. `loads`: none shows a variable, so it may `source .env`.
+    `prints`: one shows what `--env-file .env` loads.
     """
     name, args = _name_and_args(command)
     operands = [i for i, arg in enumerate(args) if arg == "-" or not arg.startswith("-")]
     hidden, remote = set(), _remote(name, args)
     if remote is not None:  # read on its own
         hidden.update(range(remote, len(args)))
-    prints = any(map(_PRINTS_ENV_FILE.search, args))
     for i, arg in enumerate(args):
         option = _POINTS_AT_FILE.match(arg)
         if option and not (prints and arg.startswith("--env-file")):
@@ -813,7 +841,8 @@ def _shown(command: _Command, use: int, quiet: bool = False, loads: bool = False
 def _all_shown(commands: tuple) -> list:
     quiet = all(_keeps_names(command) for command, _, _ in commands)
     loads = not any(_prints_variables(command) for command, _, _ in commands)
-    return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads)]
+    prints = any(_prints_env_file(command) for command, _, _ in commands)
+    return [word for command, use, _ in commands for word in _shown(command, use, quiet, loads, prints)]
 
 
 def _names_secret(text: str) -> bool:
@@ -921,18 +950,26 @@ def is_dangerous_rm(tool_name: str, tool_input: dict) -> bool:
     return _names_joined_rm(command) or _has_recursive_force_rm(_read(tool_name, command), command)
 
 
-def _give_up() -> None:
-    """Refuse a command that takes too long to read. Runs in a thread of its own."""
-    os.write(2, b"BLOCKED: this command takes too long to check. Split it into smaller ones.\n")
-    os._exit(2)
+def _give_up(*_signal) -> None:
+    """Refuse a command that takes too long to read. Ends the process at once: an exception
+    could be caught on its way out, and the command would pass."""
+    try:
+        os.write(2, b"BLOCKED: this command takes too long to check. Split it into smaller ones.\n")
+    finally:
+        os._exit(2)
 
 
 def main() -> None:
     timer = threading.Timer(GIVE_UP_AFTER, _give_up)
     timer.daemon = True
+    has_signal = hasattr(signal, "setitimer")
     try:
         try:
-            timer.start()
+            if has_signal:  # it also ends one long `re` call, which keeps every other thread waiting
+                signal.signal(signal.SIGALRM, _give_up)
+                signal.setitimer(signal.ITIMER_REAL, GIVE_UP_AFTER)
+            else:  # Windows
+                timer.start()
         except RuntimeError:  # no thread to be had: check without the limit
             pass
         data = json.load(sys.stdin)
@@ -963,6 +1000,8 @@ def main() -> None:
 
     finally:
         timer.cancel()
+        if has_signal:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 if __name__ == "__main__":

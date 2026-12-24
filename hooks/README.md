@@ -185,8 +185,9 @@ It splits a shell line into its commands and reads each one with the quoting res
 job is to print a login, such as `gh auth token` or `kubectl config view --raw`, all pass.
 
 The text of a heredoc is checked as commands only if a shell gets it in the same line (`bash <<EOF`,
-`cat <<EOF | sh`). Written to a file it is text, so a Dockerfile with `ENV` lines or a commit message about `env`
-passes, and so does a script that is run afterwards. Some mentions are still refused wherever they stand, because the
+`cat <<EOF | sh`, `ssh host <<EOF`). Written to a file it is text, also by `ssh host 'cat > Dockerfile'`, so a
+Dockerfile with `ENV` lines or a commit message about `env` passes, and so does a script that is run afterwards.
+Some mentions are still refused wherever they stand, because the
 first check is a plain text search: `rm -rf` with the flags joined, `os.environ` and `process.env`, and `.env` in a
 command that does not also name `.env.example`.
 
@@ -195,7 +196,8 @@ the guard asks whether a command could show the file. It knows a fixed list of t
 These pass:
 
 - setting up and using an env file: `cp .env.example .env && sed -i "s/^PORT=.*/PORT=3001/" .env`, then
-  `docker compose --env-file .env up` or `source .env && npm start`, also through `ssh host '...'` and `docker exec`
+  `docker compose --env-file .env up` or `source .env && npm start`, also through `ssh host '...'` and `docker exec`,
+  but not beside a command that prints the values, such as `docker exec web env` or `docker inspect web`
 - pointing a tool at a login: `export KUBECONFIG=~/.kube/config`, `kubectl --kubeconfig ~/.kube/config`, and a mount
   that keeps the name, `docker run -v ~/.kube/config:/root/.kube/config`
 - naming a file: `ls`, `find -name`, `git ls-files`, `git grep '.kube/config'`, a commit message
