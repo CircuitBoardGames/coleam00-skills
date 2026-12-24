@@ -150,3 +150,27 @@ def test_ordinary_startup_files_refuse_no_ordinary_cache__control(at_home):  # n
         _write(r.home / name)
     said = _settings(r, r.tree(), FACTORY_SANDBOX_WRITE="~/.npm ~/.cache/pre-commit ~/.bun/install/cache")
     assert "sandbox" in said, said
+
+
+# ------------------------------------------------------------------ a plain command that is a file of the cache
+def _command(r, *names):
+    _write(r.home / names[0], "#!/bin/sh\n")
+    for name in names[1:]:
+        (r.home / name).parent.mkdir(parents=True, exist_ok=True)
+        os.link(r.home / names[0], r.home / name)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("place", ["tools", ".local/bin"], ids=["on-path", "not-on-this-path"])
+def test_a_cache_that_shares_a_file_with_a_plain_command_is_refused(at_home, place):  # noqa: F811
+    _command(at_home, "w/files/ab", f"{place}/gh")
+    said = _settings(at_home, at_home.tree(), FACTORY_SANDBOX_WRITE="~/w")
+    assert f"a file in it is also {at_home.home}/{place}/gh, by a hard link" in said, said
+
+
+@needs_bwrap
+def test_commands_that_share_a_file_with_each_other_are_no_matter__control(at_home):  # noqa: F811
+    """PASSES ON BASE: rustup's cargo and rustc are one file."""
+    _command(at_home, ".cargo/bin/cargo", ".cargo/bin/rustc")
+    _write(at_home.home / ".cargo/registry/x")
+    assert "sandbox" in _settings(at_home, at_home.tree(), FACTORY_SANDBOX_WRITE="~/.cargo/registry")

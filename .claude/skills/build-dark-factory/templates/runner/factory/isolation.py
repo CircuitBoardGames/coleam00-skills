@@ -294,6 +294,23 @@ def installed_by_link() -> dict[tuple[int, int], str]:
                         *(p for p in sys.path if os.path.isabs(p))])
 
 
+def run_by_link(outside) -> dict[tuple[int, int], str]:
+    """As `hard_linked`: the files that run, and each command in a directory of commands, such as gh. Not one that
+    is neither yours nor writable for you, because a node could not write it either. And not one whose names are all
+    in these places, as rustup's are: then none is in a cache."""
+    places = {os.path.realpath(p) for what, p, below in outside if not below and what != "a command that names"}
+    found, names = {os.path.realpath(p) for _, p, _ in outside}, {}
+    for d in places:
+        with contextlib.suppress(OSError), os.scandir(d) as entries:
+            found |= {e.path for e in entries if not e.is_symlink()}         # where those lead is in `outside`
+    for f in found:
+        with contextlib.suppress(OSError):
+            st = os.stat(f)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1 and (st.st_uid == os.getuid() or os.access(f, os.W_OK)):
+                names.setdefault((st.st_dev, st.st_ino, st.st_nlink), set()).add(f)
+    return {(dev, ino): min(at) for (dev, ino, n), at in names.items() if len(at) < n}
+
+
 def check_nothing_that_runs_is_writable() -> None:
     """A node that can write `python` where the runner looks for it IS the runner: outside every
     wall, with your rights. So nothing that runs out there may lie where a node can write."""
@@ -312,12 +329,7 @@ def check_nothing_that_runs_is_writable() -> None:
             if any(f"{n}/".startswith(f"{w}/") for n in names):
                 raise Refused(f"{what} {path} lies in {p}, which every node can write, so a node "
                               f"could replace what the runner runs or loads from there. Move it")
-    installed = installed_by_link() if grants else {}
-    for _, path, _ in outside if grants else []:         # such as the agent
-        with contextlib.suppress(OSError):
-            st = os.stat(path)
-            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-                installed[st.st_dev, st.st_ino] = path
+    installed = {**installed_by_link(), **run_by_link(outside)} if grants else {}
     for p, w in grants if installed else []:
         both = next((installed[f] for f in hard_linked([w]) if f in installed), None)
         if both:
