@@ -55,6 +55,8 @@ factory-*.log
 # a merged branch could delete one.
 .factory/holds/
 .factory/assumptions/
+# A PR record that the runner refused. It is not in the queue; the next lap of the issue writes it again.
+.factory/prs/*.new
 # The commit each PR was approved at, which is the only one merge.sh merges, and how often in a row the
 # PR went back to the validator.
 .factory/validated/

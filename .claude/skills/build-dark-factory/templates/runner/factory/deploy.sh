@@ -162,8 +162,12 @@ echo "$SHA" > "$POINTER"
 echo "$(date -u +%FT%TZ) $SHA deploy" >> "$HISTORY"
 
 # Keep the last 10 builds. Rollback needs the previous one warm; the other eight are
-# there so a bisect after a bad week does not need a rebuild.
-ls -1dt "$BUILDS"/*/ 2>/dev/null | tail -n +11 | xargs -r rm -rf
+# there so a bisect after a bad week does not need a rebuild. Only what this script built counts and
+# goes: a directory with its own name in BUILD_SHA. Name by name, because one with a space in it,
+# `builds/a src`, was two to xargs, and the second is your `src`.
+ls -1t "$BUILDS" | while IFS= read -r OLD; do
+  if [ "$(cat "$BUILDS/$OLD/BUILD_SHA" 2>/dev/null)" = "$OLD" ]; then printf '%s\n' "$OLD"; fi
+done | tail -n +11 | while IFS= read -r OLD; do rm -rf "${BUILDS:?}/${OLD:?}"; done
 
 echo "DEPLOYED sha=$SHA"
 echo "LIVE: $POINTER -> $SHA"

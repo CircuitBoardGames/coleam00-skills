@@ -213,7 +213,7 @@ it is about to be judged against.
 **The guard runs from the root checkout, not from inside the worktree.** Run it in the
 worktree and a PR supplies the code that judges it.
 
-**A branch does not bring the factory's own state.** That is everything in `.factory/`, `.worktrees/` and `builds/`, the
+**A branch does not bring the factory's own state.** That is everything in `.factory/` (but for a `.gitkeep` or `.gitignore` in `.factory/runs/`), `.worktrees/` and `builds/`, the
 factory's logs, the files that `FACTORY_STOP_FILE` and `FACTORY_E2E_FLOOR_FILE` name and, on the file backend, `issues/*.md`.
 A PR whose commits add, change or delete one of these, or put a link in its place, is refused like one that touches a protected
 file: it ends at `needs-human`, on GitHub closed as well, and the message names the file. If you meant it, merge it by hand.

@@ -219,7 +219,7 @@ def build_pristine(dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     f = Factory(dest)
 
-    subprocess.run(["git", "init", "-q"], cwd=dest, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=dest, check=True)
     for k, v in (("core.autocrlf", "false"), ("user.email", "f@f.f"),
                  ("user.name", "fixture"), ("commit.gpgsign", "false")):
         subprocess.run(["git", "config", k, v], cwd=dest, check=True)

@@ -501,11 +501,14 @@ def changes_only_hooks(root: Path, name: str, patch: Path) -> bool:
     try:
         with tempfile.TemporaryDirectory(prefix="ablate-patch-") as tmp:
             objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], root).rstrip("\n")
-            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_OBJECT_DIRECTORY": tmp,
-                   "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+            # In a file, because git takes the variable for this apart at each colon.
+            (Path(tmp) / "info").mkdir()
+            (Path(tmp) / "info/alternates").write_bytes(os.fsencode(objects) + b"\n")
+            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_OBJECT_DIRECTORY": tmp}
             for step in (["read-tree", "HEAD"], ["apply", "--cached", "--whitespace=nowarn", str(patch)]):
                 git(step, root, env=env)
-                settings = json.loads(git(["cat-file", "blob", f":{name}"], root, check=False, env=env) or "{}")
+                text = git(["cat-file", "blob", f":{name}"], root, check=False, env=env)
+                settings = json.loads(text.removeprefix("\ufeff") or "{}")
                 settings.pop("hooks", None)
                 said.append(json.dumps(settings, sort_keys=True))
     except (RuntimeError, ValueError, AttributeError, TypeError):    # not in HEAD, or no JSON object

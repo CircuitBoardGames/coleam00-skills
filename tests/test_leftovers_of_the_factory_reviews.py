@@ -307,3 +307,57 @@ def test_a_fix_that_adds_a_filter_and_a_file_for_it_is_not_pushed(quick):  # noq
     assert "NODE_OK fix" in out and "a.key" not in quick.files(), out
     assert rc == 3 and "factory/guard.py refused the fix" in out, out
     assert quick.labels_now() == ["factory:needs-human"] and not list((quick.root / ".worktrees").glob("*")), out
+
+
+# ------------------------------------------------------------------ what a deploy deletes, and two names for one file
+@needs_bwrap
+def test_a_deploy_prunes_its_own_old_builds_and_nothing_else(repo):  # noqa: F811
+    """`builds/a src` was two names to xargs, and the second is the project's own `src`."""
+    r = repo
+    _write(r.root / "src/app.py", "x = 1\n")
+    for n in range(12):
+        _write(r.root / f"builds/{n:07x}/BUILD_SHA", f"{n:07x}\n")
+        os.utime(r.root / f"builds/{n:07x}", (n + 1000, n + 1000))
+    for name in ("a src", "assets"):
+        _write(r.root / f"builds/{name}/x", "mine\n")
+        os.utime(r.root / f"builds/{name}", (1, 1))
+    rc, out = r.sh("bash", "factory/deploy.sh", FACTORY_HEALTH_CMD="echo UP", FACTORY_HEALTH_MARKERS="UP")
+    assert rc == 0 and "DEPLOYED sha=" in out, out
+    sha = (r.root / "builds/CURRENT").read_text().strip()
+    left = {p.name for p in (r.root / "builds").iterdir() if p.is_dir()}
+    assert left == {sha, "a src", "assets", *(f"{n:07x}" for n in range(3, 12))}, left
+    assert (r.root / "src/app.py").exists()
+
+
+def _guard_on_other_letters(repo, one_case):  # noqa: F811
+    _git(repo.root, "checkout", "-q", "-b", "work")
+    _write(repo.root / "Factory/guard.py", "x\n")
+    repo.commit("work")
+    _git(repo.root, "checkout", "-q", "main")
+    _git(repo.root, "config", "core.ignorecase", one_case)
+    return repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work")
+
+
+@needs_bwrap
+def test_a_protected_name_in_other_letters_is_refused_where_it_is_the_same_file(repo):  # noqa: F811
+    """As on a Mac, where git sets core.ignorecase."""
+    rc, out = _guard_on_other_letters(repo, "true")
+    assert rc == 1 and "Factory/guard.py: protected file" in out, out
+
+
+@needs_bwrap
+def test_a_protected_name_in_other_letters_is_another_file_elsewhere__control(repo):  # noqa: F811
+    """PASSES ON BASE: elsewhere `Factory/` is a directory like any other."""
+    rc, out = _guard_on_other_letters(repo, "false")
+    assert rc == 0, out
+
+
+@needs_bwrap
+def test_a_stop_file_named_by_way_of_a_link_is_the_factorys(repo, tmp_path):  # noqa: F811
+    (tmp_path / "link").symlink_to(repo.root)
+    _git(repo.root, "checkout", "-q", "-b", "work")
+    _write(repo.root / "ops/HALT", "x\n")
+    repo.commit("work")
+    _git(repo.root, "checkout", "-q", "main")
+    rc, out = repo.sh("python", "factory/guard.py", "--base", "main", "--head", "work", FACTORY_STOP_FILE=f"{tmp_path}/link/ops/HALT")
+    assert rc == 1 and "ops/HALT: the factory's own state" in out, out

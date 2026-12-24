@@ -852,6 +852,7 @@ def _patched_dry_run(tmp_path: Path, patch: Path, *extra: str):
 def test_a_patch_to_the_file_behind_a_link_is_refused_too(tmp_path, link, extra):
     """The patch names the real file; the arm loses the link, and with it the patch's effect."""
     root = _committed_repo(tmp_path)
+    ra.git(["config", "core.excludesFile", os.devnull], root)    # one that hides settings.local.json is common
     (root / "conf").mkdir()
     (root / "conf/real.json").write_text("{}\n")
     (root / link).parent.mkdir(exist_ok=True)
@@ -1134,7 +1135,7 @@ SETTINGS = {"permissions": {"allow": ["Read"]}, "hooks": {"Stop": [{"hooks": [{"
 NEW_HOOK = {**SETTINGS, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "new"}]}]}}
 
 
-def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: str = "") -> Path:
+def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: str = "", encoding: str = "utf-8") -> Path:
     """A patch that takes the committed settings.json from `was` to `now`; None is no file."""
     root, patch = _committed_repo(tmp_path), tmp_path / "settings.patch"
     file = root / ".claude/settings.json"
@@ -1142,7 +1143,7 @@ def _settings_patch(tmp_path: Path, was: dict | None, now: dict | None, more: st
     for settings in (was, now):
         file.unlink(missing_ok=True)
         if settings is not None:
-            file.write_text(json.dumps(settings, indent=1) + "\n")
+            file.write_text(json.dumps(settings, indent=1) + "\n", encoding=encoding)
         ra.git(["add", "-A"], root)
         if settings is was:
             ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "was"], root)
@@ -1159,6 +1160,15 @@ ADD_FILE = "--- /dev/null\n+++ b/RULES.md\n@@ -0,0 +1 @@\n+rule\n"
 def test_a_patch_to_a_hook_is_refused_under_no_hooks(tmp_path, was, now, more):
     """Before the fix two arms were paid for that both ran no hook, so the new one was never tested."""
     out = _patched_dry_run(tmp_path, _settings_patch(tmp_path, was, now, more), "--no-hooks")
+    assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.json" in out.stderr, out
+
+
+@pytest.mark.parametrize("where, encoding", [("a:b", "utf-8"), ("ab", "utf-8-sig")], ids=["colon-in-the-path", "bom"])
+def test_a_patch_to_a_hook_is_noticed_in_any_path_and_behind_a_bom(tmp_path, where, encoding):
+    """Before the fix the settings could not be read there, and two arms that both ran no hook were paid for."""
+    (tmp_path / where).mkdir()
+    patch = _settings_patch(tmp_path / where, SETTINGS, NEW_HOOK, encoding=encoding)
+    out = _patched_dry_run(tmp_path / where, patch, "--no-hooks")
     assert out.returncode == 2 and "changes nothing but hooks in .claude/settings.json" in out.stderr, out
 
 
