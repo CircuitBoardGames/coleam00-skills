@@ -52,12 +52,13 @@ if [ "${MERGE_LOCKED_BY:-}" != "$$" ]; then
   # An empty one counts as not set, as it does in config.sh.
   MERGE_SETTINGS="$(. factory/config.sh >/dev/null 2>&1 || exit 0
     all="# all"
-    for v in FACTORY_MERGE_WAIT_SECONDS FACTORY_SIZE_CAP FACTORY_FILE_CAP FACTORY_BINARY_CAP_KB; do
-      if [ -n "${!v:-}" ]; then printf '[ -n "${%s:-}" ] || export %s=%q\n' "$v" "$v" "${!v}"; else all=""; fi
+    for v in FACTORY_BACKEND FACTORY_MAX_PARALLEL FACTORY_MERGE_WAIT_SECONDS FACTORY_SIZE_CAP FACTORY_FILE_CAP FACTORY_BINARY_CAP_KB; do
+      if [ -n "${!v:-}" ]; then printf '[ -n "${%s:-}" ] || export %s=%q\n' "$v" "$v" "${!v}"
+      elif [ "$v" != FACTORY_BACKEND ]; then all=""; fi        # that one is empty as shipped
     done
     echo "$all")" || true
   eval "$MERGE_SETTINGS"
-  case "$MERGE_SETTINGS" in *"# all") ;; *) echo "MERGE_NOTE: factory/config.sh ended early or with an error, or does not set FACTORY_MERGE_WAIT_SECONDS and the three size caps; a default may apply" ;; esac
+  case "$MERGE_SETTINGS" in *"# all") ;; *) echo "MERGE_NOTE: factory/config.sh ended early or with an error, or does not set FACTORY_MAX_PARALLEL, FACTORY_MERGE_WAIT_SECONDS and the three size caps; a default may apply" ;; esac
   MERGE_LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/factory-merge.lock" \
     || { echo "MERGE_REFUSED: cannot find the git directory of $ROOT"; exit 1; }
   MERGE_LOCKED_BY=$$ exec python -I -c '

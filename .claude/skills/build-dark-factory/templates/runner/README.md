@@ -276,9 +276,9 @@ with `FACTORY_MAX_PARALLEL`), in which new work and the other PRs that passed wa
 may be your own, and the same as the branch's by chance. A file with any other content, and any in `.factory/` or
 `issues/`, parks the PR at once.
 
-**`merge.sh` by hand reads `FACTORY_MERGE_WAIT_SECONDS` and the three size caps from `config.sh`**, and a variable you
-set for the command wins: `FACTORY_SIZE_CAP=900 bash factory/merge.sh <target>`. It reads nothing else there: if you set
-`FACTORY_BACKEND` or `FACTORY_MAX_PARALLEL` in `config.sh`, run `. factory/config.sh` first.
+**`merge.sh` by hand reads `FACTORY_BACKEND`, `FACTORY_MAX_PARALLEL`, `FACTORY_MERGE_WAIT_SECONDS` and the three size caps
+from `config.sh`**, and a variable you set for the command wins: `FACTORY_SIZE_CAP=900 bash factory/merge.sh <target>`. It
+reads nothing else there.
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,

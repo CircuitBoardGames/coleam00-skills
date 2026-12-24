@@ -126,6 +126,26 @@ def test_a_merge_by_hand_has_the_caps_of_config_sh_and_yours_win(held):  # noqa:
     assert rc == 0 and "CAPS 501 99 1025 1\n" in out and "MERGE_NOTE" not in out, out
 
 
+@needs_bwrap
+def test_a_merge_by_hand_has_the_backend_of_config_sh(held):  # noqa: F811
+    """With a remote and no FACTORY_BACKEND the record was looked for on GitHub."""
+    _config(held, FACTORY_BACKEND="files")
+    _git(held.root, "remote", "add", "origin", "/nowhere")
+    held.record("passed")
+    rc, out = held.sh("bash", "factory/merge.sh", PR, FACTORY_BACKEND="")
+    assert rc == 0 and held.merged() and "MERGE_NOTE" not in out, out
+
+
+@needs_bwrap
+def test_a_merge_by_hand_counts_the_requeues_by_the_slots_of_config_sh(held):  # noqa: F811
+    _config(held, FACTORY_MAX_PARALLEL=3)
+    held.record("passed")
+    held.validated("0" * 40)
+    held.write(".factory/validated/0003-widget.requeues", "2\n")
+    rc, out = held.sh("bash", "factory/merge.sh", PR)
+    assert rc == 75 and "MERGE_REQUEUED" in out and _state(held) == "state: open", out
+
+
 def test_a_merge_by_hand_waits_as_long_as_config_sh_says(held, holder):  # noqa: F811
     _config(held, FACTORY_MERGE_WAIT_SECONDS=0)
     held.record("passed")
