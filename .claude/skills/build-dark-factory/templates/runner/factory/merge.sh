@@ -84,7 +84,6 @@ except OSError as e:
     sys.exit(print(f"MERGE_REFUSED: cannot lock {path}: {e}") or 1)
 ' "$MERGE_LOCK" "${FACTORY_MERGE_WAIT_SECONDS:-600}" bash "$ROOT/factory/merge.sh" "$PR_FILE"
 fi
-told_over merge-lock
 # `gh` starts git, and git may start a credential cache that lives on for minutes. It must not keep the lock.
 gh() { command gh "$@" 9>&-; }
 
@@ -341,20 +340,26 @@ EOF
 
   # The commit below takes everything that is staged. That is this branch, and also what a merge left that was
   # killed before its commit: another PR's files, which may not have been allowed to merge.
-  STAGED="$(git diff --cached --name-only)" || { echo "MERGE_REFUSED: cannot read what is staged"; exit 1; }
+  STAGED="$(git diff --cached --name-only --ignore-submodules=none)" || { echo "MERGE_REFUSED: cannot read what is staged"; exit 1; }
   if [ -n "$STAGED" ]; then
     echo "MERGE_REFUSED: there are staged changes in this checkout, and the merge would commit them as part of $BRANCH:"
     printf '%s\n' "$STAGED" | sed -n '1,20s/^/    /p'
     echo "  A merge that was killed leaves its branch there. Look at them, then commit them, or take them out of the"
     echo "  index AND off the disk, or the PR they are from is refused for them:"
     echo "    git restore --source=HEAD --staged --worktree -- <those files>"
-    # It is this checkout that is in the way, and no PR: they all stay `passed`.
-    tell_once merge-checkout "there are staged changes in $ROOT, and a merge would commit them" "nothing is merged"
+    # It is this checkout that is in the way, and no PR: they all stay `passed`. The notifier may leave something
+    # running, which must not keep the lock.
+    tell_once merge-checkout "there are staged changes in $ROOT, and a merge would commit them" "nothing is merged" 9>&-
     exit 75
   fi
-  told_over merge-checkout
 
-  git checkout -q "$BASE" || { echo "MERGE_REFUSED: could not check out $BASE - the working tree is not in a state a merge can run from"; exit 1; }
+  if ! SAID="$(git checkout -q "$BASE" 2>&1)"; then
+    echo "MERGE_REFUSED: could not check out $BASE - the working tree is not in a state a merge can run from: $SAID"
+    # The checkout again, and no PR. A git that was killed leaves an index.lock, for example.
+    tell_once merge-base "cannot check out $BASE in $ROOT: $(printf '%s\n' "$SAID" | sed -n 1p)" "nothing is merged" 9>&-
+    exit 75
+  fi
+  told_over merge-base
   if ! git merge --squash "$HEAD_SHA"; then
     git merge --abort 2>/dev/null || true
     echo "MERGE_REFUSED: squash produced conflicts - leaving for a human"

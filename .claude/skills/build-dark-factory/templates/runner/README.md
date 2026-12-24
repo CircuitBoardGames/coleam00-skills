@@ -135,8 +135,8 @@ shared state.
 
 **Priority order: fix, validate, implement, triage.** Finish in-flight work before
 starting new work. Reversed, the factory triages forever while its own PRs rot and
-throughput looks busy while going to zero. One exception: a PR that waits for *you*, at level 1 an open one
-and at level 2 one that passed, does not stop new work until `FACTORY_MAX_OPEN_PRS` of them wait (3 unless you
+throughput looks busy while going to zero. One exception: a PR of the factory's own that waits for *you*, at
+level 1 an open one and at level 2 one that passed, does not stop new work until `FACTORY_MAX_OPEN_PRS` of them wait (3 unless you
 set it). Then the log says so, and no new issue starts until you merge or close one. All of them are cut from
 the same main, so the first merges can leave the others behind.
 
@@ -217,9 +217,10 @@ test for the absence of the word "error".
 **Binary files have a cap of their own**, `FACTORY_BINARY_CAP_KB`, because they have no lines. Source
 code with a NUL byte in it is refused: git calls it binary, so nobody would count its lines and the
 judge would not see them. A file is source code by its extension, or when it starts with `#!` or did on the
-base branch. A `.txt` file is data and may have a NUL byte, unless a tool acts on it by name (`CMakeLists.txt`,
-and any with `requirements` or `constraints` in its path) or it was text on the base branch: only a new one, or
-one that had a NUL byte already, passes. Add the extensions of your language to `SOURCE` in `guard.py` if they
+base branch. So is any file that was text on the base branch and now gets a NUL byte. The price: a binary format
+that happened to be pure text there, such as a PDF without a NUL, is refused as well, and a human changes it.
+A new `.txt` file may have one, unless a tool acts on it by name (`CMakeLists.txt`, and any with `requirements` or
+`constraints` in its path). Add the extensions of your language to `SOURCE` in `guard.py` if they
 are missing. A repository that keeps UTF-16
 sources has to convert them, or change them by hand, and so for video files named `.ts`: git shows the judge
 neither. Making such a file executable, or moving it, is not a change to it.
@@ -253,7 +254,8 @@ left. The lock ends with the process that holds it, killed or not: there is no s
 `FACTORY_MERGE_WAIT_SECONDS` the one that waits gives up: its PR stays `passed` for the next tick, and you are told
 once. A node that runs can lock that file as well, because reading it is enough. The lock is of this checkout; a
 second clone that runs a factory on the same GitHub repository does not see it. On the file backend a merge is
-also refused while anything is staged in the checkout, because it would go into the merge's commit. The PRs stay
+also refused while anything is staged in the checkout, because it would go into the merge's commit, and while the
+base branch cannot be checked out there, as when a killed git left its `index.lock`. The PRs stay
 `passed`, you are told once, and nothing is merged until you have cleared it.
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
@@ -352,9 +354,9 @@ does not take it back.
   what a line about `PATH` in your shells' startup files names, or a file those load. A directory of
   commands that is on `PATH` only by way of a variable, or in another program's settings, is not found: do
   not name one as a cache. A pnpm store or uv cache is refused when a file in it is, by a hard link, also one of
-  the commands pnpm installed for you or a module of the Python that runs the factory: use one of its own
-  (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache, such as uv's tools and your other
-  virtual environments, are not looked at.
+  the commands pnpm installed for you, a module of the Python that runs the factory, or a file the runner starts,
+  such as the agent: use one of its own (`store-dir`, `UV_CACHE_DIR`). Other places that share files with a cache
+  are not looked at: the modules an agent loads beside itself, uv's tools, your other virtual environments.
 - **`gh` calls git itself**, from the root checkout, with the same switches but outside the jail.
 - **Your organisation's managed settings and hooks** still apply to every node.
 - **Only the guard's lines and the `HOLDOUT_` lines in the gate log are the runner's own.** The

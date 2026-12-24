@@ -200,7 +200,9 @@ def other_shells() -> list[tuple[str, str, bool]]:
             lines = [line for line in Path(f).read_text(encoding="utf-8", errors="replace").splitlines()
                      if re.search(r"\bPATH\b|\bpath\s*\+?=|fish_add_path|\beval\b|(^|[\s;&])(\\?\.|source)\s", line)
                      and not line.lstrip().startswith("#")]
-            out += [(f"what {f} names,", p, False) for p in paths_in("\n".join(lines), ends=":")]
+            # Without its quotes: in "$HOME"/x they are inside the path.
+            text = re.sub("['\"]", "", "\n".join(lines))
+            out += [(f"what {f} names,", p, False) for p in paths_in(text, ends=":")]
     return out + links_in(p for _, p, _ in out)
 
 
@@ -238,7 +240,9 @@ def runs_outside() -> list[tuple[str, str, bool]]:
             for o in dict.fromkeys(config[::2]) if o.startswith("file:")]
     said += [item.partition("\n")[2] for item in config[1::2]
              if re.match(r"credential\..*helper\n|core\.(sshcommand|askpass)\n", item)]
-    out += [("a command that names", p, False) for p in paths_in("\n".join(said))]
+    # With its quotes and without: they may be inside a path, and in a program they stand between two.
+    text = "\n".join(said)
+    out += [("a command that names", p, False) for p in paths_in(text) + paths_in(re.sub("['\"]", "", text))]
     return out + other_shells()
 
 
@@ -270,7 +274,8 @@ def check_nothing_that_runs_is_writable() -> None:
     wall, with your rights. So nothing that runs out there may lie where a node can write."""
     grants = [(p, os.path.realpath(p)) for p in listed("FACTORY_SANDBOX_WRITE")]
     free = [(p, os.path.realpath(p)) for p in always_writable()]
-    for what, path, below in runs_outside():
+    outside = runs_outside()
+    for what, path, below in outside:
         names, real = steps(path), os.path.realpath(path)
         for p, w in grants:
             if any(f"{n}/".startswith(f"{w}/") for n in names) or below and within(w, real):
@@ -283,6 +288,11 @@ def check_nothing_that_runs_is_writable() -> None:
                 raise Refused(f"{what} {path} lies in {p}, which every node can write, so a node "
                               f"could replace what the runner runs or loads from there. Move it")
     installed = installed_by_link() if grants else {}
+    for _, path, _ in outside if grants else []:         # such as the agent
+        with contextlib.suppress(OSError):
+            st = os.stat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                installed[st.st_dev, st.st_ino] = path
     for p, w in grants if installed else []:
         both = next((installed[f] for f in hard_linked([w]) if f in installed), None)
         if both:

@@ -171,6 +171,15 @@ EOF
   done <<EOF
 $(python factory/state.py next 2>/dev/null | grep '^stalled' | cut -f2 || true)
 EOF
+
+  # What merge.sh told you once is over when its cause is gone, whether or not another merge comes by. Else the
+  # next one, with the same words, is told to nobody.
+  told() { [ -e "$LOCKDIR/told-$1" ]; }
+  if told merge-checkout && git diff --cached --quiet --ignore-submodules=none; then told_over merge-checkout; fi
+  if told merge-base && grep -q 'index\.lock' "$LOCKDIR/told-merge-base" \
+     && [ ! -e "$(git rev-parse --git-path index.lock)" ]; then told_over merge-base; fi
+  if told merge-lock && python -I -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_SH | fcntl.LOCK_NB)' \
+     "$(git rev-parse --path-format=absolute --git-common-dir)/factory-merge.lock" 2>/dev/null; then told_over merge-lock; fi
 fi
 
 mkdir -p "$LOCKDIR"
@@ -362,11 +371,17 @@ SLOTS=$((MAX_PARALLEL - IN_FLIGHT))
 # PRs that wait for a human do not stop new work, up to a limit. Each new one is cut from the same main and
 # costs a lap, and the first merges leave the others behind. `next` names every PR before it names new work, so
 # all of them have been counted by then.
+#
+# Only the factory's own are counted, those on a branch it cut here: anybody can open the others, a fork's branch can
+# have any name, and to `next` they are all `open`. One that cannot be read is counted.
 WAITING=0
-too_many_wait() {
-  WAITING=$((WAITING + 1))
-  [ "$MAX_OPEN_PRS" -gt 0 ] && [ "$WAITING" -ge "$MAX_OPEN_PRS" ] || return 1
-  log "HOLD new work - $WAITING PRs wait for you, and FACTORY_MAX_OPEN_PRS is $MAX_OPEN_PRS. Merge or close one."
+count_waiting() {
+  local pr
+  pr="$(python factory/state.py get "$TARGET" 2>/dev/null)" || pr="branch=factory/"
+  case $'\n'"$pr"$'\n' in
+    *$'\ncross-repository=true\n'*) ;;
+    *$'\nbranch=factory/'*) WAITING=$((WAITING + 1)) ;;
+  esac
 }
 
 while [ "$SLOTS" -gt 0 ]; do
@@ -439,7 +454,7 @@ while [ "$SLOTS" -gt 0 ]; do
     if [ "$AUTONOMY" -lt 2 ]; then
       log "HOLD validate-pr $TARGET - requires AUTONOMY>=2, currently $AUTONOMY"
       # As for a merge below: it waits for a human, and level 1 is there to open PRs meanwhile.
-      if too_many_wait; then break; fi
+      count_waiting
       EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
       SLOTS=$FREE
       continue
@@ -452,7 +467,7 @@ while [ "$SLOTS" -gt 0 ]; do
       log "HOLD merge $TARGET - requires AUTONOMY>=3, currently $AUTONOMY."
       log "The PR passed every gate and is waiting for a human. This is level 2 working."
       # It waits for as long as the human takes, so it must not hold up the rest of the queue.
-      if too_many_wait; then break; fi
+      count_waiting
       EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
       SLOTS=$FREE
       continue
@@ -486,6 +501,10 @@ while [ "$SLOTS" -gt 0 ]; do
     fi ;;
 
   implement-issue)
+    if [ "$MAX_OPEN_PRS" -gt 0 ] && [ "$WAITING" -ge "$MAX_OPEN_PRS" ]; then
+      log "HOLD new work - $WAITING PRs wait for you, and FACTORY_MAX_OPEN_PRS is $MAX_OPEN_PRS. Merge or close one."
+      break
+    fi
     dispatch implement-issue "$TARGET" || true
     EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET" ;;
 

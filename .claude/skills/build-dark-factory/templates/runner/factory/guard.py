@@ -96,7 +96,7 @@ SOURCE = [
     "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg", "*.conf", "*.xml", "*.tf", "*.cmake", "*.mk",
     "makefile", "dockerfile", "*.md",
     # Of the .txt files those that a tool acts on, also with a word before the name or in a directory of that name.
-    # The others are data, such as a fixture with a NUL byte in it, unless they were text on the base branch.
+    # The others are data, such as a fixture with a NUL byte in it. Any file that was text on the base is source code.
     "cmakelists.txt", "*requirements*.txt", "*constraints*.txt",
 ]
 
@@ -220,14 +220,14 @@ def main() -> int:
                 return 2
             # A script needs no extension. One over the cap is refused below, whatever is in it.
             if not is_source and not (BINARY_CAP_KB and int(size) > BINARY_CAP_KB * 1024):
-                # What it was counts as well: a script that lost its first line, or a .txt that was text.
+                # What it was counts as well: a script that lost its first line, or anything that was text.
                 for side in (blob, was) if was.strip("0") and old_mode != "160000" else (blob,):
                     rc, text = git("cat-file", "blob", side)
                     if rc != 0:
                         print(f"GUARD_ERROR: cannot read {shown(path)}. Failing closed.")
                         return 2
                     is_source = (is_source or text.startswith("#!")
-                                 or side == was and path.lower().endswith(".txt") and "\0" not in text)
+                                 or side == was and text != "" and "\0" not in text)
         if is_source and blob.strip("0"):
             # The old content too: git shows nothing of a change that takes the NUL out. Without one
             # it is the base branch's .gitattributes that says binary, and a human wrote that.

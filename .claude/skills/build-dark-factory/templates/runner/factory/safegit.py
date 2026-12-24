@@ -248,13 +248,15 @@ def check_filters(tree) -> None:
         if p.returncode != 0:
             raise Refused(f"cannot read the index of {tree}: {p.stderr.strip()[:200]}")
         index = {path: meta.split()[1] for meta, _, path in (e.partition("\t") for e in p.stdout.split("\0")[:-1])}
-        bad = [f"{ascii(path)} ({name})" for path, name in bad if not _has_bytes_of(Path(tree) / path, index.get(path))]
+        bad = [(path, name) for path, name in bad if not _has_bytes_of(Path(tree) / path, index.get(path))]
     if bad:
+        # One with "crypt" in its name must run whatever `required` says.
+        off = ("" if any("crypt" in name.lower() for _, name in bad) else
+               "set filter.<name>.required to false in your git configuration, or ")
         raise Refused(f"{len(bad)} file(s) this lap changed must go through a git filter, and the runner runs none: "
-                      f"{', '.join(bad[:5])}. Committed as they are, a secret would be on the remote in plain text, "
+                      f"{', '.join(f'{ascii(path)} ({name})' for path, name in bad[:5])}. Committed as they are, a secret would be on the remote in plain text, "
                       f"or an asset in place of its Git LFS pointer. Nothing was committed. Make this change by "
-                      f"hand. If the plain file is fine there, set filter.<name>.required to false in your git "
-                      f"configuration, or take the attribute off it")
+                      f"hand. If the plain file is fine there, {off}take the attribute off it")
 
 
 def _jailed(args: list[str], cwd: Path, top: Path, common: Path) -> tuple[list[str], dict]:

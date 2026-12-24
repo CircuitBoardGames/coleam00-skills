@@ -107,8 +107,9 @@ FACTORY_AUTONOMY="${FACTORY_AUTONOMY:-0}"
 FACTORY_MAX_PARALLEL="${FACTORY_MAX_PARALLEL:-1}"
 FACTORY_MAX_FIX_ATTEMPTS="${FACTORY_MAX_FIX_ATTEMPTS:-2}"
 
-# How many PRs may wait for you before no new issue is started. At level 1 that is every open PR, at level 2
-# every one that passed; from level 3 on none waits, and this does nothing. Laps that run already still open
+# How many PRs may wait for you before no new issue is started. Only the factory's own count, on a
+# `factory/` branch of this repository: at level 1 every open one, at level 2 every one that passed. From level 3
+# on none waits, and this does nothing. Laps that run already still open
 # theirs, so with FACTORY_MAX_PARALLEL above 1 there can be a few more. 0 disables it.
 FACTORY_MAX_OPEN_PRS="${FACTORY_MAX_OPEN_PRS:-3}"
 
