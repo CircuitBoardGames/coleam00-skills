@@ -343,11 +343,12 @@ def main() -> int:
     for f in changed:
         if f in gitlinks:
             violations.append((f, "a pointer to another git repository, not a file"))
-        # Also a link or a file in place of a directory that holds protected files.
-        elif matches(fold(f), protected) or any(p.startswith(fold(f) + "/") for p in protected):
+        elif matches(fold(f), protected):
             violations.append((f, "protected file (FACTORY_RULES.md 5)"))
         elif f in entries and own_state(f, entries[f], files):
             violations.append((f, "the factory's own state, which no branch may bring or change (see OWN_STATE)"))
+        elif any(p.startswith(fold(f) + "/") for p in protected):     # a link or a file in place of their directory
+            violations.append((f, "protected file (FACTORY_RULES.md 5)"))
         elif matches(f, BINARY_ASSETS):
             violations.append((f, "banned file category (see BINARY_ASSETS)"))
         elif f in unreadable:
