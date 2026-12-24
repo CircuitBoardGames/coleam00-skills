@@ -345,6 +345,15 @@ refuse_nested_repository() {   # refuse_nested_repository <worktree>
   escalate "$why"
 }
 
+# The other thing that must not be found out from the commit: git-crypt encrypts in a filter, and the runner's
+# git runs none. A secret that was pushed in plain text cannot be taken back.
+refuse_unfiltered_files() {    # refuse_unfiltered_files <worktree>
+  local why
+  why="$(python factory/safegit.py check-filters "$1" 2>&1)" && return 0
+  prepare_worktree_path "$1"
+  escalate "$why"
+}
+
 # Make a worktree path usable, whatever state a previous run left it in.
 #
 # `git worktree remove --force` can drop git's record and still leave the directory on
@@ -407,6 +416,9 @@ log "$HOLDOUT_CHECK"
 for f in $FACTORY_SECRET_FILES; do
   git check-ignore -q "$f" || escalate "PREFLIGHT: $f is not gitignored; a git add -A would publish it"
 done
+# Said and not refused: a project with Git LFS works as long as no lap changes an asset. The refusal is at the commit.
+FILTERS_OFF="$(python factory/safegit.py filters "$BASE" 2>&1)" || true
+[ -z "$FILTERS_OFF" ] || log "$FILTERS_OFF"
 log "PREFLIGHT_OK backend=$([ "$GH" -eq 1 ] && echo github || echo files) base=$BASE"
 
 case "$WORKFLOW" in
@@ -515,6 +527,7 @@ case "$WORKFLOW" in
       [ -s "$RUNDIR/DENIALS" ] && DENIED=" It was denied tools: $(head -c 500 "$RUNDIR/DENIALS")"
       escalate "the implement node produced no file changes at all -- nothing to validate.$DENIED"
     fi
+    refuse_unfiltered_files "$WT"
     git -C "$WT" add -A
     git -C "$WT" commit -q -m "$(printf '%.68s' "$TITLE") (#$ISSUE_NUM)" \
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true
@@ -814,6 +827,7 @@ case "$WORKFLOW" in
       git worktree remove "$WT" --force >/dev/null 2>&1 || true
       escalate "the fix node changed nothing; the finding is not addressed by an empty diff"
     fi
+    refuse_unfiltered_files "$WT"
     git -C "$WT" add -A
     git -C "$WT" commit -q -m "fix: address validator findings (attempt $((ATTEMPTS + 1))) (#$ISSUE_NUM)"
     if [ "$GH" -eq 1 ]; then

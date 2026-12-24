@@ -44,6 +44,8 @@ PROTECTED = [
     ".factory/holds/*", ".factory/assumptions/*",
     # Which commit was validated (factory/gate.sh). merge.sh merges no other.
     ".factory/validated/*",
+    # The locks of what runs now, and what the operator has been told already (factory/git.sh).
+    ".factory/locks-runtime/*",
     # `*.py binary` in one of these, in any directory, makes the next PR's code count as no lines
     # and shows the judge "Binary files differ".
     ".gitattributes",

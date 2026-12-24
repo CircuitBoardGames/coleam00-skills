@@ -175,11 +175,17 @@ goes through `safegit.py`. It refuses a worktree with a repository inside it, an
 configuration that includes a file of the repository. It switches off hooks, `fsmonitor`, filters,
 `textconv`, diff and merge drivers, pagers, signing and submodules. And it runs the command in a
 jail like the gate's; only `fetch` and `push` run outside, from the root checkout. The price: the
-runner does not use **Git LFS**, any other filter, or signed commits. A branch that adds a
+runner does not use **Git LFS**, any other filter, or signed commits. The pre-flight names the filters
+your attributes ask for (`GIT_FILTERS_OFF`), and a lap that changed a file whose filter is `required`, or
+encrypts as git-crypt does, commits nothing and ends at `needs-human`: Git LFS sets `required`, so nodes
+can work beside assets and not on them. A branch that adds a
 submodule is refused by `guard.py`. A repository in a git-ignored directory ends the lap as well,
 though git itself never looks there: a quick gate must not leave one in the worktree, as CMake's
 `FetchContent` (`build/_deps/*/.git`) and SwiftPM (`.build/checkouts`) do. Point such a build
 directory outside the tree, at one in `FACTORY_SANDBOX_WRITE`.
+
+When git is refused altogether nothing can be dispatched. You are told that once through
+`FACTORY_NOTIFY_CMD`, not at every tick, and again if it comes back or the reason is another one.
 
 **See it hold on your machine before believing it**, with a control that must leak:
 

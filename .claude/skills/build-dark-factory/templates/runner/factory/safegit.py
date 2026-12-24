@@ -2,6 +2,8 @@
 
     python factory/safegit.py [-C <dir>] <git command...>
     python factory/safegit.py check-tree <dir>     is there a repository inside this worktree?
+    python factory/safegit.py filters <ref>        which filters your attributes ask for, and do not get
+    python factory/safegit.py check-filters <dir>  did a node change a file that must go through one?
     python factory/safegit.py env                  the settings below, as shell exports
 
 GIT EXECUTES WHAT A TREE TELLS IT TO, and the runner points git at trees a model wrote. A
@@ -19,7 +21,9 @@ a relative path is the copy in the node's tree. So, in this order:
      `push` need the network and your credentials, so they run outside it, from the root
      checkout only, where they open no file of a node's worktree.
 
-Not here, and so not available to the runner: Git LFS and any other filter, and signed commits.
+Not here, and so not available to the runner: Git LFS and any other filter, and signed commits. A file
+that git-crypt would have encrypted must not be committed as it is, so `check-filters` comes before each
+commit of a node's work.
 
 The shell scripts get here through git.sh, the Python ones through run().
 """
@@ -37,7 +41,7 @@ from jail import ROOT, Refused, box, hidden, home, safe_path, visible, within
 
 NETWORK = {"fetch", "push"}
 # These read refs and configuration and open no file of a work tree, so they need no jail.
-PLAIN = {"rev-parse", "merge-base", "remote", "symbolic-ref"}
+PLAIN = {"rev-parse", "merge-base", "remote", "symbolic-ref", "check-attr"}
 # Built-ins only: git never lets an alias replace one, so no alias can run.
 JAILED = {"add", "branch", "cat-file", "check-ignore", "checkout", "commit", "diff", "grep",
           "hash-object", "log", "ls-files", "ls-tree", "merge", "rebase", "show", "status",
@@ -166,6 +170,72 @@ def check_tree(tree) -> None:
                               f"run them outside the sandbox. Nothing was run")
 
 
+def _filters() -> dict[str, bool]:
+    """The filters your configuration sets up: name -> does git refuse to go on without it?"""
+    out: dict[str, bool] = {}
+    for key, value in _config(*_where(ROOT)):
+        section, _, rest = key.partition(".")
+        name, dot, last = rest.rpartition(".")
+        if section == "filter" and dot:
+            out[name] = out.get(name, False)
+            if last == "required":
+                out[name] = value.lower() not in ("false", "no", "off", "0")
+    return out
+
+
+def _must_run(name: str, known: dict[str, bool]) -> bool:
+    """Set to `required`; or git-crypt and its like in a clone where nobody unlocked it, so where nothing is
+    set up: git says nothing there, and commits a new secret in plain text."""
+    return known.get(name, False) or "crypt" in name.lower()
+
+
+def filters_off(ref: str) -> str:
+    """One line that names each filter the attributes ask for, or nothing."""
+    p = run("grep", "-h", "-e", "filter=", ref, "--", ":(glob)**/.gitattributes")
+    if p.returncode > 1:
+        raise Refused(f"cannot read the .gitattributes of {ref}: {p.stderr.strip()[:200]}")
+    lines = p.stdout.splitlines()
+    top, common = _where(ROOT)
+    yours = dict(_config(top, common)).get("core.attributesfile") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(home(), ".config"), "git/attributes")
+    for f in (common / "info/attributes", top / os.path.expanduser(yours), Path("/etc/gitattributes")):
+        if f.is_file():
+            lines += f.read_text(encoding="utf-8", errors="replace").splitlines()
+    known = _filters()
+    names = dict.fromkeys(n for line in lines if not line.lstrip().startswith("#")
+                          for n in re.findall(r"\sfilter=(\S+)", line))
+    said = [n + (" (not set up here)" if n not in known else " (required)" if known[n] else "") for n in names]
+    return (f"GIT_FILTERS_OFF {', '.join(said)}: the runner's git runs no filter. In a worktree these files are "
+            f"as git stores them, such as a Git LFS pointer, and what a node changes is committed as it is"
+            + (". A lap that changes one of a filter that is required, or that encrypts, ends at needs-human"
+               if any(_must_run(n, known) for n in names) else "")) if said else ""
+
+
+def check_filters(tree) -> None:
+    """Refuse when a node changed or added a file whose filter must run. Asked of the attributes in the INDEX,
+    which is still the branch as it was: a node can write a .gitattributes."""
+    changed = {}
+    for how in (("--modified", "--others", "--exclude-standard"), ("--deleted",)):
+        p = run("ls-files", "-z", *how, cwd=tree)
+        if p.returncode != 0:
+            raise Refused(f"cannot list what changed in {tree}: {p.stderr.strip()[:200]}")
+        changed[how[0]] = p.stdout.split("\0")[:-1]
+    names = [n for n in dict.fromkeys(changed["--modified"]) if n not in set(changed["--deleted"])]
+    if not names:
+        return
+    p = run("check-attr", "--cached", "-z", "--stdin", "filter", cwd=tree, input="".join(n + "\0" for n in names))
+    if p.returncode != 0:
+        raise Refused(f"cannot read the attributes in {tree}: {p.stderr.strip()[:200]}")
+    fields, known = p.stdout.split("\0"), _filters()
+    bad = [f"{ascii(path)} ({name})" for path, name in zip(fields[::3], fields[2::3]) if _must_run(name, known)]
+    if bad:
+        raise Refused(f"{len(bad)} file(s) this lap changed must go through a git filter, and the runner runs none: "
+                      f"{', '.join(bad[:5])}. Committed as they are, a secret would be on the remote in plain text, "
+                      f"or an asset in place of its Git LFS pointer. Nothing was committed. Make this change by "
+                      f"hand. If the plain file is fine there, set filter.<name>.required to false in your git "
+                      f"configuration, or take the attribute off it")
+
+
 def _jailed(args: list[str], cwd: Path, top: Path, common: Path) -> tuple[list[str], dict]:
     config = _config(top, common)
     last = {k: v for k, v in config if CARRIED.fullmatch(k)}
@@ -255,6 +325,14 @@ def main(argv: list[str]) -> int:
             return 0
         if argv[:1] == ["check-tree"] and len(argv) == 2:
             check_tree(os.path.realpath(argv[1]))
+            return 0
+        if argv[:1] == ["check-filters"] and len(argv) == 2:
+            check_filters(os.path.realpath(argv[1]))
+            return 0
+        if argv[:1] == ["filters"] and len(argv) == 2:
+            said = filters_off(argv[1])
+            if said:
+                print(said)
             return 0
         cwd = os.getcwd()
         if argv[:1] == ["-C"] and len(argv) > 2:

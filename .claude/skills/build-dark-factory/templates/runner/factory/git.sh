@@ -31,12 +31,31 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 git() { python "$ROOT/factory/safegit.py" "$@"; }
 
+# For what stops every tick before a workflow is there to escalate it. The notifier is told ONCE, and again
+# when the reason is another one or came back after `told_over`; until it has been, each tick tries. What it
+# was told is kept in a directory that is this machine's, git-ignored, and out of a node's reach.
+tell_once() {           # tell_once <key> <reason>
+  local at="$ROOT/.factory/locks-runtime/told-$1" said
+  if [ "$(cat "$at" 2>/dev/null || true)" = "$2" ]; then return 0; fi
+  mkdir -p "$ROOT/.factory/locks-runtime" || true
+  echo "- $(date -u +%FT%TZ)  ($1)  $2" >> "$ROOT/.factory/needs-human.md" || true
+  # In a subshell: git.sh comes before config.sh, and must not set for its caller what that one sets.
+  said="$(cd "$ROOT" && . factory/config.sh && factory_notify "$1" "nothing is dispatched: $2")" \
+    || said="NOT NOTIFIED - factory/config.sh cannot be read or defines no factory_notify"
+  echo "$said"
+  case "$said" in NOTIFIED*) printf '%s\n' "$2" > "$at" || true ;; esac
+}
+told_over() {           # told_over <key>
+  if [ -e "$ROOT/.factory/locks-runtime/told-$1" ]; then rm -f "$ROOT/.factory/locks-runtime/told-$1" || true; fi
+}
+
 # The same switches for whatever calls git without asking us: the agent as it starts, and gh.
 if ! _git_env="$(python "$ROOT/factory/safegit.py" env)"; then
+  _git_env="${_git_env:-factory/safegit.py did not run; is there a python on PATH?}"
   echo "$_git_env" >&2
-  mkdir -p "$ROOT/.factory"
-  echo "- $(date -u +%FT%TZ)  (git)  $_git_env" >> "$ROOT/.factory/needs-human.md"
+  tell_once git "$_git_env" >&2
   exit 1
 fi
+told_over git
 eval "$_git_env"
 unset _git_env
