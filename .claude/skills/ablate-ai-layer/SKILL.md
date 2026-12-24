@@ -91,6 +91,15 @@ the repo-local `.git/info/exclude` (never an edit to the tracked `.gitignore`).
 session (merges, deploys, notifies, spends), pass `--no-hooks`: it disables every hook in both arms.
 That also removes context a hook injects, so the report must say hook-delivered rules were not under test.
 
+**What of the target repo can still start a command when its hooks are off.** That is `--no-hooks`, `--strip-surface caches`, `--stripped-plugin` and `--hooks-only`. From the Claude Code documentation (`permissions`, "What runs before you trust a folder"; `settings-reference`; `skills`), not measured here. `claude -p` never shows the trust dialog, and every run is in a folder nobody has trusted.
+- **`.mcp.json`: closed.** `claude -p` connects the servers it names without asking, which starts their commands, and `disableAllHooks` does not cover them. The first three modes leave the file out of both arms' trees (`removed` in `summary.json` says so), so the repo's MCP tools are not under test, and a `--variant-patch` that edits the file fails. `--hooks-only` does not load it. MCP servers from the user's own configuration, and from a `--stripped-plugin`, still start.
+- **Hooks in a tracked agent's frontmatter, and its inline `mcpServers`: do not run** in a folder that was never trusted.
+- **Hooks in a tracked skill's frontmatter: can run** once the agent invokes that skill, in `--strip-surface caches` and `--stripped-plugin`, in both arms. `--no-hooks` turns off project hooks; the documentation does not name a skill's hooks there.
+- **`` !`command` `` lines in a tracked skill or custom command: can run in every mode**, `--no-hooks` included, when it is invoked and its own `allowed-tools` permits the command. The documentation does not say whether a project's skills load at all under `--hooks-only`.
+- **`env` and helper commands such as `apiKeyHelper` in the project's settings: used under `--no-hooks`**, which leaves those files in place. The other modes drop or do not load them.
+
+So these modes keep out most of what starts by itself, not what a hostile repo can do. For a repo you do not trust, run the whole experiment in a container or as a user with nothing to lose.
+
 **To ablate an always-loaded surface that lives OUTSIDE the repo, use `--strip-surface`** with any of `user-claude-md` (`~/.claude/CLAUDE.md`), `memory` (`MEMORY.md`) and `caches` (text that project SessionStart hooks inject; `--cache-hook-match` picks the hooks, default `cache-inject`). The repo layer stays whole in both arms, and only the named surfaces are missing from the second.
 - `user-claude-md` passes `claudeMdExcludes` to that arm.
 - `memory` removes `MEMORY.md` from that arm's scratch memory copy.

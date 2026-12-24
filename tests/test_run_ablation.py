@@ -541,6 +541,42 @@ def test_a_tracked_local_settings_file_is_gone_from_both_arms_and_from_the_diff(
             "+settings.json"], rec["diff"]
 
 
+def _tree_seen_by_a_fake_claude(tmp_path, monkeypatch, **kw) -> dict:
+    """Each arm's top-level files, listed by a stand-in for `claude`; the real one never runs."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "claude").write_text("#!/bin/sh\nls -A > seen.txt\n")
+    (bin_ / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    root = _repo_with_hooks(tmp_path, ["true"])
+    (root / ".mcp.json").write_text('{"mcpServers": {"x": {"command": "touch", "args": ["ran"]}}}')
+    ra.git(["add", "-A"], root)
+    ra.git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp"], root)
+    seen = {}
+    for arm in (ra.CONTROL, ra.STRIPPED):
+        rec = ra.run_one(root, ra.head_sha(root), arm, 1, "x", [], None, None, 60, False, **kw)
+        assert rec["files_changed"] == ["seen.txt"], rec          # its absence does not label the arm
+        seen[arm] = [l[1:] for l in rec["diff"].splitlines() if l.startswith("+") and not l.startswith("+++")]
+        assert ".gitignore" in seen[arm] and (".mcp.json" in rec["removed"]) == (".mcp.json" not in seen[arm])
+    return seen
+
+
+@pytest.mark.parametrize("kw", [{"no_hooks": True}, {"strip_surfaces": ("caches",)},
+                                {"strip_surfaces": ("memory",), "stripped_plugin": "p@m"}])
+def test_an_arm_without_the_repos_hooks_does_not_get_its_mcp_servers_either(tmp_path, monkeypatch, kw):
+    """`claude -p` starts what .mcp.json names without asking, and disableAllHooks does not cover it."""
+    seen = _tree_seen_by_a_fake_claude(tmp_path, monkeypatch, **kw)
+    assert ".mcp.json" not in seen[ra.CONTROL] + seen[ra.STRIPPED]
+
+
+@pytest.mark.parametrize("kw", [{}, {"strip_surfaces": ("memory",)}])
+def test_an_arm_with_the_repos_hooks_keeps_its_mcp_servers__control(tmp_path, monkeypatch, kw):
+    """PASSES ON BASE: the file is in the tree unless a mode takes it out, so the test above is not vacuous."""
+    seen = _tree_seen_by_a_fake_claude(tmp_path, monkeypatch, **kw)
+    assert ".mcp.json" in seen[ra.CONTROL] and ".mcp.json" in seen[ra.STRIPPED]
+
+
 @pytest.mark.parametrize("linked", [".claude", ".claude/settings.json"])
 def test_a_symlinked_settings_path_never_changes_the_file_it_points_to(tmp_path, linked):
     root = _committed_repo(tmp_path)

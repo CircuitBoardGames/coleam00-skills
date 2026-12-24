@@ -425,7 +425,12 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
     started = time.time()
     try:
         plain_strip = arm == STRIPPED and not strip_surfaces and not variant_patch
-        rec["removed"] = snapshot(root, sha, wt, [t["path"] for t in targets] if plain_strip else [])
+        drop = [t["path"] for t in targets] if plain_strip else []
+        if (no_hooks and not runner) or (strip_surfaces and ("caches" in strip_surfaces or stripped_plugin)):
+            # BOTH arms, wherever the repo's own hooks are off: `claude -p` starts the servers this file
+            # names without asking, and neither disableAllHooks nor the settings rewrite below stops it.
+            drop.append(".mcp.json")
+        rec["removed"] = snapshot(root, sha, wt, drop)
 
         extra: dict = {}
         if strip_surfaces:
@@ -548,7 +553,8 @@ def main() -> int:
                     help="permission rules passed to claude --allowedTools in both arms, e.g. "
                          "'Bash(python3 -m pytest:*)' (ignored with --runner)")
     ap.add_argument("--no-hooks", action="store_true",
-                    help="disable every Claude Code hook in both arms (ignored with --runner)")
+                    help="disable every Claude Code hook in both arms and leave the repo's .mcp.json, "
+                         "whose servers start on their own, out of both (ignored with --runner)")
     ap.add_argument("--hooks-only", default=None, metavar="SETTINGS_JSON",
                     help="run ONLY the hooks in this settings file, in both arms: project and "
                          "local settings and the plugins they enable are not loaded "
@@ -678,13 +684,15 @@ def main() -> int:
     if args.runner:
         pass
     elif args.no_hooks:
-        print("        hooks OFF in both arms (--no-hooks): hook-injected context is not under test")
+        print("        hooks OFF in both arms (--no-hooks): hook-injected context is not under test, and "
+              "the repo's .mcp.json is left out")
     elif hooks_only:
         print(f"        hooks: ONLY {hooks_only} (+ user-level hooks) in both arms")
         print("        NOTE: --setting-sources user also stops the project's AGENTS.md/CLAUDE.md "
               "loading in BOTH arms (measured on Opus, claude 2.1.280)")
     elif "caches" in strip_surfaces:
-        print("        hooks: only the cache snapshots, control arm only (+ user-level hooks)")
+        print("        hooks: only the cache snapshots, control arm only (+ user-level hooks); the repo's "
+              ".mcp.json is left out of both arms")
     else:
         print("        hooks ON: a hook that acts on the world fires in every run (see --no-hooks)")
     if args.allowed_tools and not args.runner:
