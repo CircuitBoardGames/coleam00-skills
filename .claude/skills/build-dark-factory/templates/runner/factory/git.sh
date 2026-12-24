@@ -34,13 +34,13 @@ git() { python "$ROOT/factory/safegit.py" "$@"; }
 # For what stops every tick before a workflow is there to escalate it. The notifier is told ONCE, and again
 # when the reason is another one or came back after `told_over`; until it has been, each tick tries. What it
 # was told is kept in a directory that is this machine's, git-ignored, and out of a node's reach.
-tell_once() {           # tell_once <key> <reason>
+tell_once() {           # tell_once <key> <reason> [what does not happen]
   local at="$ROOT/.factory/locks-runtime/told-$1" said
   if [ "$(cat "$at" 2>/dev/null || true)" = "$2" ]; then return 0; fi
   mkdir -p "$ROOT/.factory/locks-runtime" || true
   echo "- $(date -u +%FT%TZ)  ($1)  $2" >> "$ROOT/.factory/needs-human.md" || true
   # In a subshell: git.sh comes before config.sh, and must not set for its caller what that one sets.
-  said="$(cd "$ROOT" && . factory/config.sh && factory_notify "$1" "nothing is dispatched: $2")" \
+  said="$(cd "$ROOT" && . factory/config.sh && factory_notify "$1" "${3:-nothing is dispatched}: $2")" \
     || said="NOT NOTIFIED - factory/config.sh cannot be read or defines no factory_notify"
   echo "$said"
   case "$said" in NOTIFIED*) printf '%s\n' "$2" > "$at" || true ;; esac

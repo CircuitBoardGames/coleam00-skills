@@ -341,7 +341,7 @@ case "$DECISION" in
     bash factory/merge.sh "$PR_FILE" || RC=$?
     case "$RC" in
       0) ;;
-      75) echo "GATE_NOTE: not merged and not failed: the PR is back in the queue and will be validated again." ;;
+      75) echo "GATE_NOTE: not merged and not failed: the PR is back in the queue, or still in it. merge.sh says why above." ;;
       *) fail "merge failed - leaving the PR for a human" ;;
     esac
     ;;

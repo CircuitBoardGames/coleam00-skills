@@ -38,6 +38,14 @@ cd "$ROOT"
 # that ends: there is no stale one to reap. The file stays, and means nothing by itself; do not delete it.
 # It is in the git directory, where a node cannot write and no branch can bring one. The pid says that THIS
 # process holds it: a variable that was only inherited does not count. It covers this checkout and no other.
+#
+# A node can read the git directory, and reading is enough to lock the file. So a wait that runs out says
+# nothing about this PR: it stays `passed` and in the queue (75), the next tick asks again, and you are told once.
+if [ "${MERGE_GAVE_UP:-}" = "$$" ]; then
+  echo "MERGE_REFUSED: $MERGE_GAVE_UP_WHY"
+  tell_once merge-lock "$MERGE_GAVE_UP_WHY" "nothing is merged"
+  exit 75
+fi
 if [ "${MERGE_LOCKED_BY:-}" != "$$" ]; then
   MERGE_LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/factory-merge.lock" \
     || { echo "MERGE_REFUSED: cannot find the git directory of $ROOT"; exit 1; }
@@ -48,7 +56,7 @@ wait = int(wait) if wait.isdecimal() else 600
 try:
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     end = time.monotonic() + wait
-    said = False
+    said = why = ""
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -56,21 +64,27 @@ try:
         except BlockingIOError:
             by = os.pread(fd, 40, 0).decode("ascii", "replace").strip() or "unknown"
             if time.monotonic() >= end:
-                sys.exit(print(f"MERGE_REFUSED: another merge (pid {by}) has held {path} for {wait}s, so nothing "
-                               f"was merged. If that process hangs, end it: the lock goes with it") or 1)
+                why = (f"another merge (pid {by}) has held {path} for {wait}s. If that process hangs, end it: the lock "
+                       f"goes with it. If it is gone, a node has locked the file: end that lap")
+                break
             if not said:
-                print(f"MERGE_WAITING for another merge (pid {by}), up to {wait}s", flush=True)
-            said = True
+                said = f"MERGE_WAITING for another merge (pid {by}), up to {wait}s"
+                print(said, flush=True)
             time.sleep(0.2)
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, b"%d\n" % os.getpid(), 0)
-    os.dup2(fd, 9)
+    if why:
+        os.environ.update(MERGE_GAVE_UP=str(os.getpid()), MERGE_GAVE_UP_WHY=why)
+    else:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, b"%d\n" % os.getpid(), 0)
+        os.dup2(fd, 9)
+        os.set_inheritable(9, True)                   # dup2 leaves it off when `fd` is 9 already
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)     # Python ignores it, and an ignored signal stays ignored
     os.execvp(cmd[0], cmd)
 except OSError as e:
     sys.exit(print(f"MERGE_REFUSED: cannot lock {path}: {e}") or 1)
 ' "$MERGE_LOCK" "${FACTORY_MERGE_WAIT_SECONDS:-600}" bash "$ROOT/factory/merge.sh" "$PR_FILE"
 fi
+told_over merge-lock
 # `gh` starts git, and git may start a credential cache that lives on for minutes. It must not keep the lock.
 gh() { command gh "$@" 9>&-; }
 
@@ -331,9 +345,14 @@ EOF
   if [ -n "$STAGED" ]; then
     echo "MERGE_REFUSED: there are staged changes in this checkout, and the merge would commit them as part of $BRANCH:"
     printf '%s\n' "$STAGED" | sed -n '1,20s/^/    /p'
-    echo "  A merge that was killed leaves its branch there. Look at them, then commit them or run \`git reset\`."
-    exit 1
+    echo "  A merge that was killed leaves its branch there. Look at them, then commit them, or take them out of the"
+    echo "  index AND off the disk, or the PR they are from is refused for them:"
+    echo "    git restore --source=HEAD --staged --worktree -- <those files>"
+    # It is this checkout that is in the way, and no PR: they all stay `passed`.
+    tell_once merge-checkout "there are staged changes in $ROOT, and a merge would commit them" "nothing is merged"
+    exit 75
   fi
+  told_over merge-checkout
 
   git checkout -q "$BASE" || { echo "MERGE_REFUSED: could not check out $BASE - the working tree is not in a state a merge can run from"; exit 1; }
   if ! git merge --squash "$HEAD_SHA"; then

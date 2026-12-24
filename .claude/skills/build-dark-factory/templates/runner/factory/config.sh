@@ -127,7 +127,8 @@ FACTORY_LOCK_STALE_MINUTES="${FACTORY_LOCK_STALE_MINUTES:-180}"
 FACTORY_LOCK_GRACE_MINUTES="${FACTORY_LOCK_GRACE_MINUTES:-5}"
 
 # How long a merge waits for another one in this checkout. A merge takes seconds, so one that waits this
-# long is behind a merge that hangs: it is then refused, and you are told.
+# long is behind a merge that hangs, or a node that locked the file: the PR stays `passed` for the next tick,
+# and you are told once.
 FACTORY_MERGE_WAIT_SECONDS="${FACTORY_MERGE_WAIT_SECONDS:-600}"
 
 # --- the stop button ---------------------------------------------------------

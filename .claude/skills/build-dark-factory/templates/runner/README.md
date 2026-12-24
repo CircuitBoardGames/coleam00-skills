@@ -248,9 +248,11 @@ Any other result, that one included, starts the count again.
 **One merge at a time.** `merge.sh` takes a lock before it reads anything, so with `FACTORY_MAX_PARALLEL`
 above 1, or a run by hand beside a tick, a second merge waits for the first and then looks at what that one
 left. The lock ends with the process that holds it, killed or not: there is no stale one to delete. After
-`FACTORY_MERGE_WAIT_SECONDS` the one that waits is refused and you are told. The lock is of this checkout; a
+`FACTORY_MERGE_WAIT_SECONDS` the one that waits gives up: its PR stays `passed` for the next tick, and you are told
+once. A node that runs can lock that file as well, because reading it is enough. The lock is of this checkout; a
 second clone that runs a factory on the same GitHub repository does not see it. On the file backend a merge is
-also refused while anything is staged in the checkout, because it would go into the merge's commit.
+also refused while anything is staged in the checkout, because it would go into the merge's commit. The PRs stay
+`passed`, you are told once, and nothing is merged until you have cleared it.
 
 **A rebase keeps what a person pushed.** `validate-pr` rebases the commit that is on origin, and pushes
 only if origin still has that commit. If the branch has merge commits, it merges the base in instead,

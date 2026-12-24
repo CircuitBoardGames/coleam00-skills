@@ -473,7 +473,7 @@ while [ "$SLOTS" -gt 0 ]; do
       RC=0
       bash factory/merge.sh "$TARGET" || RC=$?
       if [ "$RC" -eq 75 ]; then
-        log "REQUEUED $TARGET - merge.sh sent it back to the validator and printed why above"
+        log "REQUEUED $TARGET - not merged and not parked: it is in the queue, and merge.sh printed why above"
       elif [ "$RC" -eq 0 ]; then
         bash factory/deploy.sh || log "DEPLOY_FAILED after merging $TARGET - the merge stands; see the log above"
       else

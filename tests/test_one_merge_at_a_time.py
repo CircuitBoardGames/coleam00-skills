@@ -135,7 +135,7 @@ def test_a_merge_that_hangs_is_reported_and_not_waited_for_for_ever(held, holder
     rc, out = held.sh("bash", "factory/orchestrator.sh", FACTORY_MERGE_WAIT_SECONDS="1", MERGE_LOCKED_BY=inherited,
                       FACTORY_NOTIFY_CMD="cat > told; true")
     assert "another merge (pid 4711) has held" in out and not held.merged(), out
-    assert _state(held) == "state: needs-human" and "merge refused" in (held.root / "told").read_text(), out
+    assert _state(held) == "state: passed" and "nothing is merged: another merge" in (held.root / "told").read_text(), out
 
 
 def test_the_wait_is_a_setting_that_config_sh_exports(held, holder):  # noqa: F811
@@ -167,9 +167,8 @@ def test_what_a_killed_merge_left_staged_is_in_no_other_commit(held):  # noqa: F
     _git(held.root, "add", "gadget.py")
     out = held.tick()
     assert "there are staged changes" in out and "    gadget.py" in out and not held.merged(), out
-    assert _state(held) == "state: needs-human", out
-    _git(held.root, "reset", "-q")                      # what the message says
-    held.record("passed")
+    assert _state(held) == "state: passed", "it is the checkout that is in the way, and not this PR: " + out
+    _git(held.root, "restore", "--source=HEAD", "--staged", "--worktree", "--", "gadget.py")      # what the message says
     out = held.tick()
     assert held.merged() and "gadget.py" not in _git(held.root, "ls-tree", "--name-only", "main"), out
 

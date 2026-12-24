@@ -174,3 +174,61 @@ def test_new_work_stops_while_too_many_prs_wait(held, dial, state, n, limit, sta
                       **({"FACTORY_MAX_OPEN_PRS": limit} if limit else {}))
     assert rc == 0 and ("DISPATCH implement-issue" in out) is starts, out
     assert out.count("PRs wait for you") == (not starts), out
+
+
+# ------------------------------------------------------------------ a merge that cannot go on, and a PR that could
+def test_the_lock_holds_when_the_caller_has_the_low_descriptors_open(held):  # noqa: F811
+    """Python then gets number 9 itself, and a dup2 of 9 to 9 does nothing."""
+    _pause_before(held, BEFORE_THE_COMMIT_IS_COMPARED)
+    held.record("passed")
+    low = " ".join(f"{n}</dev/null" for n in range(3, 9))
+    first = subprocess.Popen(["bash", "-c", f"exec {low}; exec bash factory/merge.sh {PR}"], cwd=held.root, env=held.env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    try:
+        _wait(lambda: _paused(held) == 1)
+        assert _paused(held) == 1, "the first merge did not get that far"
+        lock = "import fcntl; fcntl.flock(open('.git/factory-merge.lock'), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+        rc, out = held.sh(sys.executable, "-c", lock)
+        assert rc == 1 and "BlockingIOError" in out, "the merge runs, and does not hold the lock"
+    finally:
+        os.killpg(first.pid, signal.SIGKILL)
+        first.wait()
+
+
+def _tick(r):
+    return r.sh("bash", "factory/orchestrator.sh", FACTORY_MERGE_WAIT_SECONDS="0", FACTORY_NOTIFY_CMD="cat >> told; true")[1]
+
+
+def test_a_pr_that_waited_for_the_lock_is_merged_later_and_told_once(held, holder):  # noqa: F811
+    held.record("passed")
+    for _ in range(2):
+        out = _tick(held)
+        assert "has held" in out and _state(held) == "state: passed" and not held.merged(), out
+    assert len((held.root / "told").read_text().splitlines()) == 1
+    holder.kill()
+    holder.wait()
+    out = _tick(held)
+    assert held.merged() and _state(held) == "state: merged", out
+    assert not (held.root / ".factory/locks-runtime/told-merge-lock").exists(), "the next time nobody would hear of it"
+
+
+def test_a_gate_whose_merge_waited_too_long_parks_neither_pr_nor_issue(held, holder):  # noqa: F811
+    held.env["FACTORY_MERGE_WAIT_SECONDS"] = "0"
+    rc, out = held.gate(CLEAN)
+    assert rc == 0 and "has held" in out and _state(held) == "state: passed", out
+    assert "state: in-progress" in (held.root / "issues/0003-widget.md").read_text(), out
+
+
+def test_what_a_killed_merge_left_parks_no_pr_and_the_advice_works(held):  # noqa: F811
+    held.record("passed")
+    _git(held.root, "merge", "-q", "--squash", "factory/0003-widget")          # and killed before its commit
+    for _ in range(2):
+        out = _tick(held)
+        assert "there are staged changes" in out and _state(held) == "state: passed", out
+    assert len((held.root / "told").read_text().splitlines()) == 1
+    [advice] = [line.strip() for line in out.splitlines() if "git restore" in line]
+    subprocess.run(advice.replace("<those files>", "widget.py"), shell=True, cwd=held.root, check=True)
+    assert not held.merged(), "still on disk, where the next merge refuses it"
+    out = _tick(held)
+    assert held.merged() and _state(held) == "state: merged", out
