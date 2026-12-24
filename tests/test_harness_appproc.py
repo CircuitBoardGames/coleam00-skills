@@ -189,6 +189,7 @@ def test_a_failure_inside_the_journey_is_named_e2e_and_not_app(tmp_path, body, s
     r = _gate(tmp_path, {"driver": "cli", "cli": {"invoke": f"{sys.executable} {{args}}"}},
               e2e="def run_e2e(app):\n" + body)
     assert "APP_STARTED" in r.stdout and says in r.stdout, r.stdout + r.stderr
+    assert "in run_e2e\n" in r.stdout, r.stdout                   # which step of the journey it was
     assert r.returncode == 1 and r.stdout.endswith("GATE_FAILED: e2e\n"), r.stdout + r.stderr
 
 

@@ -146,7 +146,10 @@ The short version:
 1. Turn the always-loaded files into a numbered checklist of testable claims. Mark
    anything unfalsifiable ("write clean code") as exactly that.
 2. Judge every run's diff against every claim: `followed`, `violated`, or `n/a`. A rule about
-   one of the repo's MCP tools is `n/a` when the plan said `.mcp.json` is left out.
+   an MCP tool is `n/a` unless the control arm had the tool and was allowed to call it: `.mcp.json`
+   is committed and the plan did not leave it out, and `--allowed-tools 'mcp__<server>__*'` or an
+   allow rule in your user settings covers it. The repo's own allow rules do not count in a run's
+   folder, which nobody trusted (by the documentation, not measured).
 3. Only then join verdicts back to arms and read the pattern.
 
 ## Step 6. Report

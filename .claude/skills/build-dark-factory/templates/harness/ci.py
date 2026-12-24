@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -232,6 +233,8 @@ def main() -> int:
                 return fail("e2e")
             print(f"E2E_PASSED steps={steps}", flush=True)
     except (AppDidNotStart, subprocess.TimeoutExpired) as e:
+        if rung == "e2e":
+            traceback.print_exc(file=sys.stdout)                 # which step of the journey it was
         return fail(rung, str(e))
 
     # --- 4. holdout ----------------------------------------------------------

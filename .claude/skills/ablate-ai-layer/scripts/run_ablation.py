@@ -419,10 +419,11 @@ def leaves_out_mcp_json(no_hooks: bool, strip_surfaces: tuple, stripped_plugin: 
 
 def patched_paths(root: Path, patch: Path) -> set[str]:
     """Every path a patch names. --numstat gives a rename or copy by its new name only, and reversed
-    by its old one; -z leaves the names unquoted. Neither call applies anything."""
+    by its old one; -z leaves the names unquoted. Neither call applies anything. Whitespace is no
+    reason to refuse here: reversed, a patch that removes trailing blanks adds them."""
     names: set[str] = set()
     for direction in ([], ["-R"]):
-        out = git(["apply", *direction, "--numstat", "-z", str(patch)], root)
+        out = git(["apply", *direction, "--whitespace=nowarn", "--numstat", "-z", str(patch)], root)
         names |= {line.split("\t", 2)[2] for line in out.split("\0") if line}
     return names
 

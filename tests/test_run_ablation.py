@@ -685,6 +685,17 @@ def test_other_patches_still_run_both_arms__control(tmp_path, extra, text):
     assert out.returncode == 0 and (tmp_path / "sessions").read_text() == "x\nx\n", out.stdout + out.stderr
 
 
+def test_a_patch_that_removes_trailing_blanks_is_read_under_any_git_setting(tmp_path):
+    """Before the fix: a traceback, because reversed the patch adds the blanks and git refused it."""
+    root = _repo(tmp_path)
+    (root / "a.txt").write_text("one  \n")
+    for args in (["add", "a.txt"], ["commit", "-qm", "a"], ["config", "apply.whitespace", "error"]):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    patch = tmp_path / "blanks.patch"
+    patch.write_text("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one  \n+one\n")
+    assert ra.patched_paths(root, patch) == {"a.txt"}
+
+
 def test_an_unrelated_hook_that_is_not_text_does_not_refuse_the_run(tmp_path):
     root = _repo(tmp_path)
     (root / ".claude").mkdir()
