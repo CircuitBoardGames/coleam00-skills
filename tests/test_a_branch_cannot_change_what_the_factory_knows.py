@@ -303,6 +303,21 @@ def test_a_gitignore_beside_the_secret_that_lets_it_through_goes_to_a_human__con
     assert rc == 3 and "config/deep/key.txt is no longer git-ignored" in out, out
 
 
+# ------------------------------------------------------------------ what a lap does not commit
+@pytest.mark.parametrize("workflow", ["implement-issue", "fix-pr"])
+def test_a_new_file_that_is_git_ignored_is_named_in_the_log(repo, workflow):  # noqa: F811
+    """The commit had the rest, and nobody was told why the gate was red."""
+    _put(repo, ".gitignore", (repo.root / ".gitignore").read_text() + "*.png\n")
+    repo.commit("ignore")
+    target = "issues/0001-widget.md"
+    if workflow == "fix-pr":
+        target = _open(repo)
+        _put(repo, target, (repo.root / target).read_text().replace("state: open", "state: failed"))
+        _put(repo, ".factory/findings/-factory-prs-0001-widget-md.json", "{}\n")
+    rc, out = repo.flow(workflow, target, NODE_EVIL="open('logo.png', 'w').write('x')")
+    assert rc == 0 and out.count("NOT_COMMITTED git-ignored: logo.png") == 1, out
+
+
 @pytest.mark.parametrize("secret, brings", [(".npmrc", ".npmrc"), ("config/key.txt", "config"), ("{root}/.npmrc", ".npmrc")],
                          ids=["the-file", "a-link-above-it", "absolute"])
 def test_a_branch_that_tracks_a_secret_or_moves_its_directory_goes_to_a_human(repo, secret, brings):  # noqa: F811

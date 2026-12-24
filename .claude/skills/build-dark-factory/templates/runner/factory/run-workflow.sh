@@ -366,6 +366,14 @@ refuse_unfiltered_files() {    # refuse_unfiltered_files <worktree>
   escalate "$why"
 }
 
+# `add -A` leaves out what is git-ignored, and a lap that had more to commit said nothing of it. Said and not refused:
+# most of it is build output.
+say_what_is_left_out() {       # say_what_is_left_out <worktree>
+  local left
+  left="$(git -C "$1" ls-files --others --ignored --exclude-standard --directory | head -c 400 | tr '\n' ' ' || true)"
+  [ -z "$left" ] || log "NOT_COMMITTED git-ignored: $left"
+}
+
 # Would git ignore a new file beside each one it tracks here? No lap could add one then, as with a `*`.
 # `--no-index`, because a tracked `new-app.py` is not ignored whatever the .gitignore says.
 ignores_all_that_is_new() {    # ignores_all_that_is_new <checkout>
@@ -547,6 +555,7 @@ case "$WORKFLOW" in
     # guard correctly saw 2 files and 30 lines, and the branch ended up empty. Driving the
     # lap by hand had hidden it, because a human commits without being told to.
     refuse_nested_repository "$WT"
+    say_what_is_left_out "$WT"
     if [ -z "$(git -C "$WT" status --porcelain)" ]; then
       git worktree remove "$WT" --force >/dev/null 2>&1 || true
       # Denials are the usual CAUSE of an empty diff, so they are reported alongside it
@@ -903,6 +912,7 @@ case "$WORKFLOW" in
       || { git worktree remove "$WT" --force >/dev/null 2>&1 || true; escalate "fix node failed"; }
 
     refuse_nested_repository "$WT"
+    say_what_is_left_out "$WT"
     if [ -z "$(git -C "$WT" status --porcelain)" ]; then
       git worktree remove "$WT" --force >/dev/null 2>&1 || true
       escalate "the fix node changed nothing; the finding is not addressed by an empty diff"
