@@ -367,7 +367,9 @@ does not take it back.
   cache that holds one of the places where tools put commands in a home (`COMMANDS` in `isolation.py`), or
   what a line about `PATH` in your shells' startup files names, or a file those load, also by way of a variable
   that one of those files sets. If none sets it, a cache is refused when it holds what the line names after the
-  variable: write the path out there, or name another cache. A directory that only the output of a command or another
+  variable: write the path out there, or name another cache. Read are `$NAME`, `${NAME}` and `${NAME:-default}` with an
+  absolute path in one word as the value. Not read: a variable for a later part of a path (`~/.cache/$T`), `${NAME%/}` and
+  its like, `${HOME:-/root}`, a list of values, a chain of more than five variables. A directory that only the output of a command or another
   program's settings name is not found: do not name one as a cache. A pnpm store or uv cache is refused when a file
   in it is, by a hard link, also one of the commands pnpm installed for you, a module of the Python that runs the
   factory, a file the runner starts, such as the agent, or a command in one of those places or on your `PATH`, such as
