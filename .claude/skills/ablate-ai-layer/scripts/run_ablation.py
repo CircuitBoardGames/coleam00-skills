@@ -50,8 +50,9 @@ SURFACES = ("user-claude-md", "memory", "caches")
 
 # ---------------------------------------------------------------- git plumbing
 
-# `core.fsmonitor` in the target's .git/config is a program that git runs as it reads an index, on --dry-run too.
-GIT = ["git", "-c", "core.fsmonitor=false"]
+# The target's .git can name programs that git runs as it reads an index (`core.fsmonitor`) or writes one (a
+# `post-index-change` hook), on --dry-run too.
+GIT = ["git", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}"]
 
 
 def git(args: list[str], cwd: Path, check: bool = True, env: dict | None = None) -> str:

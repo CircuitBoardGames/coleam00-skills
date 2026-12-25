@@ -1104,24 +1104,30 @@ def test_the_recall_arm_flags_refuse_what_would_defeat_them(tmp_path, extra, say
     assert out.returncode == 2 and says in " ".join(out.stderr.split()), out.stderr
 
 
-def test_the_target_repos_fsmonitor_is_not_run(tmp_path):
-    """git runs the program `core.fsmonitor` names in the target's .git/config: `git status` did, on a dry run too."""
+@pytest.mark.parametrize("by", ["fsmonitor", "hooksPath", ".git/hooks"])
+def test_no_program_that_the_target_repos_git_names_is_run(tmp_path, by):
+    """git runs what `core.fsmonitor` names, and a hook as it writes an index: `git status` did, on a dry run too."""
     root, marker = _committed_repo(tmp_path), tmp_path / "ran"
-    hook = tmp_path / "fsmon.sh"
-    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-    hook.chmod(0o755)
+    hook = (root / ".git/hooks" if by == ".git/hooks" else tmp_path / "hooks") / "post-index-change"
+    hook.parent.mkdir(exist_ok=True)
     (root / "new.txt").write_text("x\n")
     subprocess.run(["git", "-C", str(root), "add", "-N", "new.txt"], check=True)
     patch = tmp_path / "v.patch"
     patch.write_text(subprocess.run(["git", "-C", str(root), "diff"], check=True, capture_output=True, text=True).stdout)
     subprocess.run(["git", "-C", str(root), "rm", "-q", "-f", "new.txt"], check=True)
-    subprocess.run(["git", "-C", str(root), "config", "core.fsmonitor", str(hook)], check=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    hook.chmod(0o755)
+    if by != ".git/hooks":
+        subprocess.run(["git", "-C", str(root), "config", f"core.{by}", str(hook if by == "fsmonitor" else hook.parent)], check=True)
+    aged = next(p for p in root.iterdir() if p.is_file())        # its time is set before each step: `git status` then writes the index
     (tmp_path / "task.md").write_text("do a thing")
     for extra in (["--dry-run"], ["--runner", "cat > made.txt", "--out", str(tmp_path / "out")]):
+        os.utime(aged, (len(extra), 1))
         out = subprocess.run([sys.executable, str(SCRIPTS / "run_ablation.py"), str(root), "--task-file", str(tmp_path / "task.md"),
                               "--variant-patch", str(patch), *extra], capture_output=True, text=True)
         assert out.returncode == 0, out
         assert not marker.exists(), extra
+    os.utime(aged, (9, 9))
     subprocess.run(["git", "-C", str(root), "status"], check=True, capture_output=True)
     assert marker.exists()                                       # control: git does run it when not told otherwise
 
