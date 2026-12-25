@@ -50,10 +50,14 @@ SURFACES = ("user-claude-md", "memory", "caches")
 
 # ---------------------------------------------------------------- git plumbing
 
+# `core.fsmonitor` in the target's .git/config is a program that git runs as it reads an index, on --dry-run too.
+GIT = ["git", "-c", "core.fsmonitor=false"]
+
+
 def git(args: list[str], cwd: Path, check: bool = True, env: dict | None = None) -> str:
     """What git printed, every byte of it: read as text, CRLF would become LF, in a diff and in a file name.
     A byte that is not UTF-8 is a surrogate here, and `diff_bytes` turns it back."""
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, env=env)
+    p = subprocess.run([*GIT, *args], cwd=str(cwd), capture_output=True, env=env)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
     return p.stdout.decode("utf-8", "surrogateescape")
@@ -422,8 +426,8 @@ def snapshot(root: Path, sha: str, wt: Path, drop: list[str]) -> list[str]:
     tree arrives (`git archive` would honour export-ignore)."""
     wt.mkdir(parents=True)
     env = dict(os.environ, GIT_INDEX_FILE=str(wt.parent / "snapshot.index"))
-    subprocess.run(["git", "read-tree", sha], cwd=str(root), env=env, check=True)
-    subprocess.run(["git", "--work-tree", str(wt), "checkout-index", "-a"], cwd=str(root),
+    subprocess.run([*GIT, "read-tree", sha], cwd=str(root), env=env, check=True)
+    subprocess.run([*GIT, "--work-tree", str(wt), "checkout-index", "-a"], cwd=str(root),
                    env=env, check=True)
     Path(env["GIT_INDEX_FILE"]).unlink()
     dropped = [p for p in drop if (wt / p).is_file() or (wt / p).is_symlink()]
@@ -748,7 +752,7 @@ def main() -> int:
             return 2
     no_mcp = leaves_out_mcp_json(args.no_hooks, hooks_only, strip_surfaces, args.stripped_plugin, args.runner)
     if patch:
-        check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=str(root),
+        check = subprocess.run([*GIT, "apply", "--check", str(patch)], cwd=str(root),
                                capture_output=True, text=True)
         if check.returncode:
             print(f"The variant patch does not apply to {root}: {printable(check.stderr.strip())}",
