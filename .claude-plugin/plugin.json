@@ -3,7 +3,7 @@
   "name": "skills",
   "displayName": "Cole's AI Skills",
   "version": "1.11.0",
-  "description": "Four skills kept from Cole Medin's collection: ablate-ai-layer, rules-check-drift, ast-grep and agent-config-audit.",
+  "description": "Three skills kept from Cole Medin's collection: ablate-ai-layer, rules-check-drift and agent-config-audit.",
   "author": {
     "name": "Cole Medin",
     "url": "https://github.com/coleam00"
@@ -14,7 +14,6 @@
   "keywords": [
     "ai-layer",
     "ablation",
-    "ast-grep",
     "security"
   ],
   "skills": [
