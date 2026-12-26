@@ -1,4 +1,4 @@
-"""hooks/pre_tool_use_secrets.py must not refuse what people and agents type every day, and must still see through quotes,
+""".claude/skills/agent-config-audit/references/secrets-guard-hook.py must not refuse what people and agents type every day, and must still see through quotes,
 heredocs and wrapper options. Every command here is JSON on the hook's stdin; none is run. All fail on
 34e53feae4, the first version that split a line into commands, except test_what_really_shows_a_secret_or_deletes_is_refused:
 that one fails on 0927b9db61, before the split, and holds what the split won. The tests from "the second review" on fail
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/pre_tool_use_secrets.py"
+HOOK = Path(__file__).resolve().parents[1] / ".claude/skills/agent-config-audit/references/secrets-guard-hook.py"
 _spec = importlib.util.spec_from_file_location("pre_tool_use_secrets_everyday", HOOK)
 guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(guard)

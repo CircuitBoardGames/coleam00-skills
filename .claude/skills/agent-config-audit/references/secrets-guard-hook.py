@@ -23,11 +23,10 @@ finish reading is the exception, and is refused: Claude Code runs the command wh
 a hook times out, so "too long to check" must not come to mean "allowed".
 
 MAKE IT YOURS: the two `is_*` functions below are the entire policy. Add your own
-(protected paths, prod config, lockfiles, migrations), or run the `hooks-create`
-skill and describe the guarantee you want in plain English.
+(protected paths, prod config, lockfiles, migrations).
 
 COVERAGE, HONESTLY: the hook is GUARANTEED to run. What it CATCHES is only as
-good as the checks below. Three known gaps, all documented in hooks/README.md:
+good as the checks below. Three known gaps:
   - `@file` mentions in your prompt are attached without a tool call, so no
     PreToolUse hook fires for them at all.
   - The two-step route: nothing stops the agent WRITING a script that reads the

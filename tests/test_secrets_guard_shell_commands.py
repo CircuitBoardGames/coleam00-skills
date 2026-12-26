@@ -1,4 +1,4 @@
-"""hooks/pre_tool_use_secrets.py reads a shell line command by command: which spellings of a secret read, an environment
+""".claude/skills/agent-config-audit/references/secrets-guard-hook.py reads a shell line command by command: which spellings of a secret read, an environment
 dump and a recursive-force delete it refuses, and which everyday commands it must leave alone. Every command here is
 data handed to the hook; none is run."""
 import importlib.util
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/pre_tool_use_secrets.py"
+HOOK = Path(__file__).resolve().parents[1] / ".claude/skills/agent-config-audit/references/secrets-guard-hook.py"
 _spec = importlib.util.spec_from_file_location("pre_tool_use_secrets", HOOK)
 guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(guard)
@@ -208,10 +208,3 @@ def test_the_hook_itself_exits_2_on_a_split_flag_delete():
 
 def test_the_hook_itself_exits_0_on_an_ordinary_command__control():
     assert _exit_code({"tool_name": "Bash", "tool_input": {"command": "git status"}}) == 0
-
-
-def test_the_copy_the_audit_skill_hands_out_is_this_guard():
-    """PASSES ON BASE: the two were equal there as well; a fix to one alone would leave the other open."""
-    root = Path(__file__).resolve().parents[1]
-    copy = root / ".claude/skills/agent-config-audit/references/secrets-guard-hook.py"
-    assert copy.read_bytes() == (root / "hooks/pre_tool_use_secrets.py").read_bytes()

@@ -1,4 +1,4 @@
-"""hooks/pre_tool_use_secrets.py: everyday lines it refused, and ways an agent comes upon a secret without looking for
+""".claude/skills/agent-config-audit/references/secrets-guard-hook.py: everyday lines it refused, and ways an agent comes upon a secret without looking for
 one. Every command here is JSON on the hook's stdin; none is run. All fail on cdf332e but for those named __control,
 and those that say PASSES ON BASE, which fail on dc21f10, the first version of these rules."""
 import importlib.util
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks/pre_tool_use_secrets.py"
+HOOK = Path(__file__).resolve().parents[1] / ".claude/skills/agent-config-audit/references/secrets-guard-hook.py"
 _spec = importlib.util.spec_from_file_location("pre_tool_use_secrets_low", HOOK)
 guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(guard)

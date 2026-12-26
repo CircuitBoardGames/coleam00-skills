@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "cole-medin",
-  "description": "Cole Medin's agent skills for building software with coding agents",
+  "description": "Four skills kept from Cole Medin's collection: ablate-ai-layer, rules-check-drift, ast-grep and agent-config-audit.",
   "owner": {
     "name": "Cole Medin",
     "url": "https://github.com/coleam00"
@@ -15,7 +15,7 @@
       "skills": [
         "./.claude/skills"
       ],
-      "description": "The PIV loop (plan, implement, validate, review, commit, PR) plus priming, planning, worktrees, and the meta-skills for building your own AI Layer.",
+      "description": "Four skills kept from Cole Medin's collection: ablate-ai-layer, rules-check-drift, ast-grep and agent-config-audit.",
       "author": {
         "name": "Cole Medin",
         "url": "https://github.com/coleam00"
@@ -25,15 +25,9 @@
       "license": "MIT",
       "category": "productivity",
       "keywords": [
-        "piv-loop",
-        "planning",
-        "code-review",
-        "worktrees",
         "ai-layer",
-        "agentic-coding",
         "ablation",
-        "context-engineering",
-        "second-brain",
+        "ast-grep",
         "security"
       ]
     }
