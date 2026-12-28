@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "skills",
   "displayName": "Cole's AI Skills",
-  "version": "1.11.0",
+  "version": "1.13.1",
   "description": "Three skills kept from Cole Medin's collection: ablate-ai-layer, rules-check-drift and agent-config-audit.",
   "author": {
     "name": "Cole Medin",
